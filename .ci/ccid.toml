@@ -1,0 +1,33 @@
+schema = 1
+project = "chqu"
+
+[render]
+render_schema = 3
+
+# One manifest for the whole letter: every package keeps its own manifest root (its own Cargo.toml and Cargo.lock), so each Rust check
+# names its manifest path. The commands are run from the repository root.
+
+# --- lldapdecl ---------------------------------------------------------------------------------
+# What `cargo fmt`, `cargo clippy` and `cargo test` ran, for the lldapdecl crate (a binary: the tests run against a fake LLDAP).
+[checks.lldapdecl-rust]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--manifest-path", "lldapdecl/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--manifest-path", "lldapdecl/Cargo.toml"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "lldapdecl/Cargo.toml", "--", "-D", "warnings"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["lldapdecl-rust"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]
+
+# No package needs a tool beyond the Rust toolchain, which [toolchain] provides (proto and moon are always provided); [toolchain]
+# is read by the job runtime only, so an empty [runtime] is declared with it.
+[runtime]
+tools = []
+
+[toolchain]

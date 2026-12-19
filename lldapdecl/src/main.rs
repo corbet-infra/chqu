@@ -1,0 +1,239 @@
+//! lldapdecl: apply the declared users, groups and memberships to LLDAP in
+//! additive mode, prune undeclared attributes when asked, then verify and
+//! report drift. A Rust rewrite of the shell program `declared/apply.sh`
+//! (bash, jq, jo, curl, and the upstream `/app/bootstrap.sh` of lldap v0.6.3):
+//! same environment contract, same messages, same exit codes.
+//!
+//!   1. check the declaration (each file an array, no password, plain names);
+//!   2. wait for LLDAP (`/health`, up to 30 tries), log in, read the live
+//!      avatars of declared users so an update cannot null them;
+//!   3. apply additively (creates what is missing, updates what differs,
+//!      never deletes a user, a group or a membership);
+//!   4. with PRUNE=true, delete undeclared custom attributes and remove
+//!      values no longer declared, printing a `PRUNE:` line per action;
+//!   5. verify against the live directory: `APPLY:` problems exit 1,
+//!      `DRIFT:` lines exit 3 in DRIFT_MODE=fatal (0 in report).
+//!
+//! Environment: LLDAP_URL (default the in-cluster TLS front),
+//! LLDAP_CA_FILE (default /ca/ca.crt), LLDAP_ADMIN_USERNAME (default admin),
+//! LLDAP_ADMIN_PASSWORD (required), DECLARED_DIR (default /declared),
+//! DRIFT_MODE (report|fatal, default report), PRUNE (true|false, default
+//! false). The test-only LLDAPDECL_HEALTH_TRIES / LLDAPDECL_HEALTH_DELAY_MS
+//! shorten the wait loop; unset means 30 tries every 5 seconds, as the shell.
+//!
+//! Exit codes: 0 ok (drift allowed in report mode), 1 apply problems or a
+//! failed prune/query check, 2 usage errors (password declared, unsafe name,
+//! bad DRIFT_MODE/PRUNE, unreadable declaration), 3 drift in fatal mode,
+//! 4 protocol failures (LLDAP unreachable, login impossible) where the shell
+//! died inside a curl/jq pipeline.
+//!
+//! No local state is written. The password is held only in memory and sent
+//! only in the login body; the token only in an Authorization header.
+
+mod apply;
+mod client;
+mod declared;
+mod prune;
+mod verify;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use base64::Engine;
+
+/// Exit code for the failures the shell surfaced only through a died
+/// pipeline (curl/jq under `set -e` with `pipefail`), measured on the old
+/// program against a dead LLDAP: 4.
+pub const PROTOCOL_EXIT: u8 = 4;
+
+pub enum RunError {
+    Exit(u8, String),
+}
+
+struct Config {
+    url: String,
+    ca_file: String,
+    username: String,
+    password: String,
+    declared_dir: PathBuf,
+    drift_mode: String, // "report" | "fatal"
+    prune: bool,
+}
+
+fn env_or(key: &str, default: &str) -> String {
+    match std::env::var(key) {
+        Ok(v) if !v.is_empty() => v,
+        _ => default.to_owned(),
+    }
+}
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(code) => ExitCode::from(code),
+        Err(RunError::Exit(code, msg)) => {
+            eprintln!("{msg}");
+            ExitCode::from(code)
+        }
+    }
+}
+
+fn run() -> Result<u8, RunError> {
+    // The shell read its contract in this order, under `set -u`: an unset or
+    // empty LLDAP_ADMIN_PASSWORD aborts before anything else (exit 1, the
+    // shell's own message); DRIFT_MODE and PRUNE are validated (exit 2)
+    // before the server is touched.
+    let password = std::env::var("LLDAP_ADMIN_PASSWORD").unwrap_or_default();
+    if password.is_empty() {
+        return Err(RunError::Exit(
+            1,
+            "lldapdecl: LLDAP_ADMIN_PASSWORD: LLDAP_ADMIN_PASSWORD is required".into(),
+        ));
+    }
+    let drift_mode = env_or("DRIFT_MODE", "report");
+    if drift_mode != "report" && drift_mode != "fatal" {
+        return Err(RunError::Exit(
+            2,
+            "DRIFT_MODE must be report or fatal".into(),
+        ));
+    }
+    let prune_s = env_or("PRUNE", "false");
+    let prune = match prune_s.as_str() {
+        "true" => true,
+        "false" => false,
+        _ => return Err(RunError::Exit(2, "PRUNE must be true or false".into())),
+    };
+    let cfg = Config {
+        url: env_or(
+            "LLDAP_URL",
+            "https://lldap.lldap.svc.k8s.fra.brh.corbet.internal:17443",
+        ),
+        ca_file: env_or("LLDAP_CA_FILE", "/ca/ca.crt"),
+        username: env_or("LLDAP_ADMIN_USERNAME", "admin"),
+        password,
+        declared_dir: PathBuf::from(env_or("DECLARED_DIR", "/declared")),
+        drift_mode,
+        prune,
+    };
+
+    // 1. the declaration, checked before any server contact (exit 2)
+    let decl = declared::load(&cfg.declared_dir).map_err(|m| RunError::Exit(2, m))?;
+
+    // The CA file is read up front: curl refused a missing --cacert in the
+    // first health call, before any waiting. An empty file is accepted (it
+    // simply trusts nothing, which only matters over HTTPS).
+    let ca_pem = std::fs::read(&cfg.ca_file)
+        .map_err(|e| RunError::Exit(PROTOCOL_EXIT, format!("{}: {}", cfg.ca_file, e)))?;
+    let agent =
+        client::Client::agent_with_roots(&ca_pem).map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
+    let mut client = client::Client::with_agent(&cfg.url, agent);
+
+    // 2. wait for LLDAP, then log in
+    wait_for_lldap(&client);
+    client
+        .login(&cfg.username, &cfg.password)
+        .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
+
+    // The live avatars of declared users, read before the apply so the
+    // update can carry each one over as its avatar_file.
+    let avatars_before = read_avatars(&client, &decl)?;
+
+    // 3. the additive apply
+    println!("=== apply (additive: DO_CLEANUP=false) ===");
+    apply::apply(&client, &decl, &avatars_before)?;
+
+    // 4. prune (attributes only), before the verify
+    if cfg.prune {
+        println!();
+        println!("=== prune (attributes only) ===");
+        prune::prune(&client, &decl)?;
+    }
+
+    // 5. verify against the live directory
+    println!();
+    println!("=== verify ===");
+    let outcome = verify::verify(&client, &decl, &avatars_before)?;
+    println!(
+        "result: apply-problems={} drift={} mode={}",
+        outcome.apply_problems, outcome.drift, cfg.drift_mode
+    );
+    if outcome.apply_problems > 0 {
+        return Ok(1);
+    }
+    if outcome.drift > 0 && cfg.drift_mode == "fatal" {
+        return Ok(3);
+    }
+    Ok(0)
+}
+
+/// The shell's wait loop: 30 tries, "waiting for lldap ..." after each
+/// failure (including the last), 5 seconds apart. The test-only env vars
+/// shorten it; unset means the shell's values.
+fn wait_for_lldap(client: &client::Client) {
+    let tries: u32 = std::env::var("LLDAPDECL_HEALTH_TRIES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(30);
+    let delay_ms: u64 = std::env::var("LLDAPDECL_HEALTH_DELAY_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5000);
+    for _ in 0..tries {
+        if client.health_ok() {
+            return;
+        }
+        println!("waiting for lldap ...");
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+    }
+    // After the loop the shell went on to the login pipeline, which failed
+    // (curl -f) and killed the script. The caller sees that as the login
+    // error; nothing is printed here beyond the waits.
+}
+
+/// `{ users { id avatar } }` filtered to the declared users that carry one:
+/// id -> decoded bytes.
+fn read_avatars(
+    client: &client::Client,
+    decl: &declared::Declaration,
+) -> Result<BTreeMap<String, Vec<u8>>, RunError> {
+    let v = client
+        .gql_query("{ users { id avatar } }")
+        .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
+    let declared_ids: std::collections::BTreeSet<&str> = decl
+        .users
+        .iter()
+        .filter_map(|u| u.get("id").and_then(|v| v.as_str()))
+        .collect();
+    let mut out = BTreeMap::new();
+    if let Some(users) = v
+        .get("data")
+        .and_then(|d| d.get("users"))
+        .and_then(|u| u.as_array())
+    {
+        for u in users {
+            let Some(id) = u.get("id").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let avatar = u.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
+            if avatar.is_empty() || !declared_ids.contains(id) {
+                continue;
+            }
+            match base64::engine::general_purpose::STANDARD.decode(avatar) {
+                Ok(bytes) => {
+                    out.insert(id.to_owned(), bytes);
+                }
+                Err(_) => {
+                    // The shell's `base64 -d` died with exit 1 here.
+                    return Err(RunError::Exit(
+                        1,
+                        format!("the avatar of user {id} is not base64"),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(out)
+}
