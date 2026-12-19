@@ -83,6 +83,12 @@ pub struct State {
     pub user_schema: Vec<SchemaAttr>,
     pub group_schema: Vec<SchemaAttr>,
     pub next_group_id: i64,
+    /// Test hook: a mutation whose whitespace-collapsed text contains one of
+    /// these substrings is answered with a GraphQL error and changes nothing.
+    pub refuse: Vec<String>,
+    /// Test hook: every `updateUser` mutation clears the user's avatar, as an
+    /// upstream update that is not handed the avatar would.
+    pub drop_avatar_on_update: bool,
 }
 
 impl State {
@@ -554,6 +560,9 @@ fn graphql(st: &mut State, body: &Value) -> Value {
         .to_owned();
     let vars = body.get("variables").cloned().unwrap_or(Value::Null);
     let compact: String = q.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.contains("mutation") && st.refuse.iter().any(|r| compact.contains(r.as_str())) {
+        return errors("refused by the fake");
+    }
 
     // ---- the shell's own queries (apply.sh)
     if compact == "{ users { id avatar } }" {
@@ -778,8 +787,12 @@ fn graphql(st: &mut State, body: &Value) -> Value {
         if let Some(e) = insert_attributes(&mut probe, &st.user_schema.clone(), &user) {
             return errors(&e);
         }
+        let drop_avatar = st.drop_avatar_on_update;
         let u = st.users.get_mut(&id).expect("present");
         set_fields(u, &user);
+        if drop_avatar {
+            u.avatar = None;
+        }
         if let Some(arr) = user.get("insertAttributes").and_then(Value::as_array) {
             for item in arr {
                 let name = item

@@ -11,15 +11,19 @@ sets it through the LLDAP reset flow.
 
 1. Reads the declaration: `users.json`, `groups.json`, `user-schema.json` and
    `group-schema.json` in `DECLARED_DIR`. Each must be a JSON array; a user
-   that declares `password` or `password_file` is refused (exit 2), as is a
-   user id or group name that is not plain (`^[a-z0-9][a-z0-9._@-]*$`).
+   that declares `password` or `password_file` or an avatar source
+   (`avatar_file`, `avatar_url`, `gravatar_avatar`, `weserv_avatar`) is
+   refused (exit 2), as is a user id or group name that is not plain
+   (`^[a-z0-9][a-z0-9._@-]*$`).
 2. Waits for LLDAP (`GET /health`, up to 30 tries), logs in with
    `LLDAP_ADMIN_USERNAME` / `LLDAP_ADMIN_PASSWORD`, and reads the live avatars
    of the declared users. The upstream update would null an avatar it is not
    handed, so each live avatar is sent back with its user's mutation.
 3. **Adds**: creates the schema attributes, groups and users the declaration
    names (in the upstream script's order: group schemas, user schemas,
-   groups, users; within users and groups, sorted by id / name), updates the
+   groups, users; within users and groups in the order of the shell's
+   one-file-per-object split: `<id>.json` bytewise, a later duplicate id
+   replacing the earlier), updates the
    fields and custom attributes of what exists, and adds the declared
    memberships. It never deletes a user, a group or a membership.
 4. With `PRUNE=true`, deletes custom schema attributes the declaration no
@@ -41,15 +45,17 @@ sets it through the LLDAP reset flow.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LLDAP_URL` | `https://lldap.lldap.svc.k8s.fra.brh.corbet.internal:17443` | the LLDAP front (verified TLS) |
-| `LLDAP_CA_FILE` | `/ca/ca.crt` | PEM trust store for that front; an empty file trusts nothing |
+| `LLDAP_URL` | *(required)* | the LLDAP front (verified TLS) |
+| `LLDAP_CA_FILE` | *(required)* | PEM trust store for that front; an empty file trusts nothing |
 | `LLDAP_ADMIN_USERNAME` | `admin` | the admin user |
 | `LLDAP_ADMIN_PASSWORD` | *(required)* | held only in memory; sent only in the login body |
-| `DECLARED_DIR` | `/declared` | where the four JSON files are |
+| `DECLARED_DIR` | *(required)* | where the four JSON files are |
 | `DRIFT_MODE` | `report` | `report` or `fatal` |
 | `PRUNE` | `false` | `true` or `false` |
 
-No argument is taken. Nothing is written locally. All payloads go through the
+A required variable that is unset or empty exits 1 before anything else
+happens (the password first, then the URL, the CA file and the directory).
+No default names a deployment. No argument is taken. Nothing is written locally. All payloads go through the
 request body as JSON, never through a command line, so a live directory with
 large avatars has no size limit here.
 
@@ -59,11 +65,40 @@ Test-only (unset in production): `LLDAPDECL_HEALTH_TRIES` and
 ## Exit codes
 
 0 ok (drift tolerated in report mode) · 1 apply problems, failed prune or
-query check · 2 usage errors (password declared, unsafe name, bad
-`DRIFT_MODE`/`PRUNE`, declaration not an array or unreadable) · 3 drift in
+query check, a required variable missing · 2 usage errors (password or
+avatar source declared, unsafe name, bad `DRIFT_MODE`/`PRUNE`, declaration
+not an array or unreadable, a null attribute value next to another custom
+attribute) · 3 drift in
 fatal mode · 4 protocol failures (LLDAP unreachable, login impossible, the
 CA file unreadable) — the codes the shell surfaced only through a died
 curl/jq pipeline.
+
+## Differences from the shell program
+
+Everything from `=== verify ===` on, the `=== apply` / `=== prune` /
+`PRUNE:` lines and the exit codes are byte-identical to the shell program.
+Known differences, all deliberate:
+
+- The upstream script's own chatter while applying is not printed.
+- `LLDAP_URL`, `LLDAP_CA_FILE` and `DECLARED_DIR` have no default (the shell
+  had the deployment's values); the caller passes them.
+- Avatar sources in `users.json` (`avatar_file`, `avatar_url`,
+  `gravatar_avatar`, `weserv_avatar`) are refused with exit 2. The shell
+  honoured them; this tool only carries the live avatar over, and a silent
+  drop would hide that.
+- A declared `false` is a value. The shell's prune counted it as "no longer
+  declared" and removed it on every run, after which the verify reported an
+  APPLY problem on every run.
+- A custom attribute is recognised as a standard field by exact name. The
+  shell tested whether the key was a *substring* of the quoted list of
+  standard field names, so a custom attribute named e.g. `mail` or `file`
+  would have been silently dropped there.
+
+Kept on purpose, because the old program behaved so: a null custom attribute
+next to any other custom attribute is an error (exit 2, after the object was
+created or updated, before its attributes are written); a lone null value is
+skipped. A live list holding only an empty string counts as a value, and of
+several live rows with one name only the first with a non-empty list counts.
 
 ## Tests
 

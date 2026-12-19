@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 
 use crate::client::Client;
-use crate::declared::Declaration;
+use crate::declared::{file_order, Declaration};
 use crate::{RunError, PROTOCOL_EXIT};
 
 const Q_LIST_USERS: &str =
@@ -136,28 +136,51 @@ fn raw_field(o: &Value, field: &str) -> String {
 /// as `[{"name": k, "value": [strings]}]` — the upstream `extract_custom_attributes`.
 /// A null value is skipped; an array value is stringified elementwise; any
 /// other value becomes a one-element list of its `tostring`.
-pub fn custom_attributes(o: &Value, standard: &[&str]) -> Vec<Value> {
+///
+/// The upstream built the list as text and put the separating comma before
+/// every key, skipped ones included: a null value next to any other custom
+/// attribute left a stray comma (`[,{...}]`), and the script then died in
+/// `jq --argjson` with exit 2. That text is built here the same way and
+/// checked the same way, so such a declaration is an error where the old
+/// program failed (a lone null value gives `[]`, which was accepted).
+pub fn custom_attributes(o: &Value, standard: &[&str]) -> Result<Vec<Value>, String> {
     let Some(obj) = o.as_object() else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let mut keys: Vec<&String> = obj.keys().collect();
     keys.sort();
+    let mut text = String::from("[");
+    let mut first = true;
     let mut out = Vec::new();
     for k in keys {
         if standard.contains(&k.as_str()) {
             continue;
         }
+        if first {
+            first = false;
+        } else {
+            text.push(',');
+        }
         let v = &obj[k];
-        if v.is_null() {
+        if k.is_empty() || v.is_null() {
             continue;
         }
         let values: Vec<Value> = match v {
             Value::Array(items) => items.iter().map(|i| Value::String(tostring(i))).collect(),
             other => vec![Value::String(tostring(other))],
         };
-        out.push(json!({"name": k, "value": values}));
+        let item = json!({"name": k, "value": values});
+        text.push_str(&item.to_string());
+        out.push(item);
     }
-    out
+    text.push(']');
+    if serde_json::from_str::<Value>(&text).is_err() {
+        return Err(
+            "invalid JSON text for the custom attributes (a null value next to another custom attribute)"
+                .to_owned(),
+        );
+    }
+    Ok(out)
 }
 
 /// jq `tostring`: a string is itself, everything else its compact JSON form.
@@ -276,20 +299,15 @@ pub fn apply(
         create_schema_property(client, true, attr)?;
     }
 
-    // --- groups, in filename order of the split files (sorted by name) ---
-    let mut group_objs: Vec<&Value> = decl.groups.iter().collect();
-    group_objs.sort_by(|a, b| {
-        let na = a.get("name").and_then(Value::as_str).unwrap_or("null");
-        let nb = b.get("name").and_then(Value::as_str).unwrap_or("null");
-        na.cmp(nb)
-    });
-    for g in &group_objs {
+    // --- groups, in glob order of the split files (`<name>.json`) ---
+    for g in &file_order(&decl.groups, "name") {
         let name = raw_field(g, "name");
         let groups = get_group_list(client)?;
         if group_id(&groups, &name).is_none() {
             let _ = gql(client, M_CREATE_GROUP, "CreateGroup", json!({"name": name}));
         }
-        let attrs = custom_attributes(g, GROUP_STANDARD);
+        let attrs = custom_attributes(g, GROUP_STANDARD)
+            .map_err(|e| RunError::Exit(2, format!("group {name}: {e}")))?;
         if !attrs.is_empty() {
             let groups = get_group_list(client)?;
             if let Some(id) = group_id(&groups, &name) {
@@ -299,14 +317,8 @@ pub fn apply(
         }
     }
 
-    // --- users, in filename order (sorted by id) ---
-    let mut user_objs: Vec<&Value> = decl.users.iter().collect();
-    user_objs.sort_by(|a, b| {
-        let na = a.get("id").and_then(Value::as_str).unwrap_or("null");
-        let nb = b.get("id").and_then(Value::as_str).unwrap_or("null");
-        na.cmp(nb)
-    });
-    for u in &user_objs {
+    // --- users, in glob order of the split files (`<id>.json`) ---
+    for u in &file_order(&decl.users, "id") {
         let id = raw_field(u, "id");
         let exists = user_exists(client, &id)?;
         let avatar = avatars.get(&id).map(|b| b.as_slice());
@@ -326,7 +338,8 @@ pub fn apply(
                 json!({"user": user_vars}),
             );
         }
-        let attrs = custom_attributes(u, USER_STANDARD);
+        let attrs = custom_attributes(u, USER_STANDARD)
+            .map_err(|e| RunError::Exit(2, format!("user {id}: {e}")))?;
         if !attrs.is_empty() {
             let _ = gql(
                 client,
@@ -397,4 +410,48 @@ fn user_mutation_vars(u: &Value, avatar: Option<&[u8]>) -> Value {
         "lastName": s("lastName"),
         "avatar": avatar_value(avatar),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_attributes_skip_standard_and_stringify() {
+        let o = json!({"id": "a", "uidnumber": 1000, "mailalias": ["x", 2], "email": "e"});
+        let got = custom_attributes(&o, USER_STANDARD).unwrap();
+        assert_eq!(
+            got,
+            vec![
+                json!({"name": "mailalias", "value": ["x", "2"]}),
+                json!({"name": "uidnumber", "value": ["1000"]}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lone_null_attribute_is_skipped() {
+        let o = json!({"id": "a", "uidnumber": null});
+        assert_eq!(
+            custom_attributes(&o, USER_STANDARD).unwrap(),
+            Vec::<Value>::new()
+        );
+    }
+
+    #[test]
+    fn a_null_next_to_another_attribute_is_an_error_as_in_the_shell() {
+        for o in [
+            json!({"id": "a", "mailalias": null, "uidnumber": 1}),
+            json!({"id": "a", "mailalias": ["x"], "uidnumber": null}),
+            json!({"id": "a", "mailalias": null, "uidnumber": null}),
+        ] {
+            assert!(custom_attributes(&o, USER_STANDARD).is_err(), "{o}");
+        }
+    }
+
+    #[test]
+    fn an_object_value_keeps_its_key_order_in_tostring() {
+        let v: Value = serde_json::from_str(r#"{"b":1,"a":2}"#).unwrap();
+        assert_eq!(tostring(&v), r#"{"b":1,"a":2}"#);
+    }
 }

@@ -19,6 +19,11 @@ pub const Q_SCHEMA: &str =
 pub const Q_USERS_GROUPS_ATTRS: &str =
     "{ users { id attributes { name value } } groups { id displayName attributes { name value } } }";
 
+/// Whether the declaration no longer carries a value for `attr`: missing,
+/// null or an empty list. The shell's jq (`($d[$a] // null) == null`) also
+/// counted a declared `false` as gone, so a declared `false` was applied,
+/// pruned and reported as an APPLY problem on every run; that is not
+/// reproduced: a declared `false` is a value.
 fn gone(declared: &Value, attr: &str) -> bool {
     match declared.get(attr) {
         None | Some(Value::Null) => true,
@@ -185,9 +190,10 @@ pub fn prune(client: &Client, decl: &Declaration) -> Result<(), RunError> {
             .gql_query(mutation)
             .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
         if !mutation_ok(&out) {
-            let detail =
-                serde_json::to_string(out.get("errors").unwrap_or(&out)).unwrap_or_default();
-            return Err(RunError::Exit(1, format!("PRUNE failed: {what}: {detail}")));
+            return Err(RunError::Exit(
+                1,
+                format!("PRUNE failed: {what}: {}", failure_detail(&out)),
+            ));
         }
         println!("PRUNE: {what}");
     }
@@ -195,6 +201,11 @@ pub fn prune(client: &Client, decl: &Declaration) -> Result<(), RunError> {
         println!("nothing to prune");
     }
     Ok(())
+}
+
+/// `jq -c '.errors // .'` of the answer, keys in the order the server sent.
+fn failure_detail(out: &Value) -> String {
+    serde_json::to_string(out.get("errors").unwrap_or(out)).unwrap_or_default()
 }
 
 /// Every `"..."` span of a mutation text (the shell's `grep -oE '"[^"]*"'`).
@@ -212,4 +223,29 @@ fn quoted_names(mutation: &str) -> Vec<&str> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn gone_means_missing_null_or_empty_list() {
+        let d = json!({"a": null, "b": [], "c": "x", "d": [1], "e": false});
+        assert!(gone(&d, "a"));
+        assert!(gone(&d, "b"));
+        assert!(gone(&d, "missing"));
+        assert!(!gone(&d, "c"));
+        assert!(!gone(&d, "d"));
+        // a declared false is a value (the shell's jq counted it as gone)
+        assert!(!gone(&d, "e"));
+    }
+
+    #[test]
+    fn failure_detail_keeps_the_servers_key_order() {
+        let out: Value =
+            serde_json::from_str(r#"{"errors":[{"path":["x"],"message":"m"}]}"#).unwrap();
+        assert_eq!(failure_detail(&out), r#"[{"path":["x"],"message":"m"}]"#);
+    }
 }

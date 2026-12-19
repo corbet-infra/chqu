@@ -3,7 +3,8 @@
 //! byte-equal proof against the old shell program is a scratch script, not
 //! committed; these tests pin the new tool's own contract: exit codes,
 //! verify lines, avatar carry-over, prune, and that an equal directory is
-//! left untouched (zero write requests).
+//! left unchanged (the upstream script still sends its unconditional update
+//! mutations, so "unchanged" is about the final state, not zero writes).
 
 #[path = "fake.rs"]
 mod fake;
@@ -76,8 +77,12 @@ fn ca_file(dir: &Path) -> PathBuf {
 }
 
 fn run(fake: &fake::Fake, decl_dir: &Path, extra: &[(&str, &str)]) -> Output {
+    run_url(&fake.url(), decl_dir, extra)
+}
+
+fn run_url(url: &str, decl_dir: &Path, extra: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
-    cmd.env("LLDAP_URL", fake.url())
+    cmd.env("LLDAP_URL", url)
         .env("LLDAP_CA_FILE", ca_file(decl_dir))
         .env("LLDAP_ADMIN_USERNAME", "admin")
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
@@ -373,4 +378,649 @@ fn not_an_array_exits_2() {
     let out = run(&fake, &dir, &[]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("users.json is not a JSON array"));
+}
+
+// ---------------------------------------------------------------------------
+// helpers for the tests below
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+fn user_row(email: &str, display: &str, first: &str, last: &str, groups: &[&str]) -> fake::UserRow {
+    fake::UserRow {
+        email: email.into(),
+        display_name: display.into(),
+        first_name: first.into(),
+        last_name: last.into(),
+        groups: groups.iter().map(|g| (*g).to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+/// The synthetic declaration already applied: both groups, both users with
+/// their declared memberships.
+fn applied_state() -> fake::State {
+    let mut st = fake::State::empty();
+    st.groups.insert(
+        "app_user".into(),
+        fake::GroupRow {
+            id: 10,
+            attributes: BTreeMap::new(),
+        },
+    );
+    st.groups.insert(
+        "commons".into(),
+        fake::GroupRow {
+            id: 11,
+            attributes: BTreeMap::new(),
+        },
+    );
+    st.users.insert(
+        "anna".into(),
+        user_row(
+            "anna+id@example.org",
+            "Anna Example",
+            "Anna",
+            "Example",
+            &["app_user", "commons"],
+        ),
+    );
+    st.users.insert(
+        "bert".into(),
+        user_row("bert@example.org", "Bert Example", "", "", &["app_user"]),
+    );
+    st
+}
+
+/// The query texts of every mutation the program sent, whitespace collapsed.
+fn mutation_texts(fake: &fake::Fake) -> Vec<String> {
+    fake.requests()
+        .iter()
+        .filter_map(|r| r.body.get("query").and_then(|q| q.as_str()))
+        .filter(|q| q.contains("mutation"))
+        .map(|q| q.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The variable `path` of every request whose query contains `needle`.
+fn sent_vars(fake: &fake::Fake, needle: &str, path: &[&str]) -> Vec<String> {
+    fake.requests()
+        .iter()
+        .filter(|r| {
+            r.body
+                .get("query")
+                .and_then(|q| q.as_str())
+                .is_some_and(|q| q.contains(needle))
+        })
+        .filter_map(|r| {
+            let mut v = r.body.get("variables")?;
+            for p in path {
+                v = v.get(*p)?;
+            }
+            v.as_str().map(str::to_owned)
+        })
+        .collect()
+}
+
+fn unused_url() -> String {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    drop(l);
+    format!("http://127.0.0.1:{port}")
+}
+
+// ---------------------------------------------------------------------------
+// the contract: no default names a deployment
+
+#[test]
+fn url_ca_file_and_declared_dir_are_required() {
+    let dir = tmpdir("required");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let ca = ca_file(&dir);
+    for missing in ["LLDAP_URL", "LLDAP_CA_FILE", "DECLARED_DIR"] {
+        for empty in [false, true] {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
+            cmd.env_clear()
+                .env("LLDAP_URL", fake.url())
+                .env("LLDAP_CA_FILE", &ca)
+                .env("DECLARED_DIR", &dir)
+                .env("LLDAP_ADMIN_PASSWORD", "fake-password");
+            cmd.env_remove(missing);
+            if empty {
+                cmd.env(missing, "");
+            }
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(1), "{missing} empty={empty}");
+            assert!(
+                stderr(&out).contains(&format!("{missing} is required")),
+                "{missing}: {}",
+                stderr(&out)
+            );
+        }
+    }
+    assert!(fake.requests().is_empty(), "no contact before the check");
+}
+
+#[test]
+fn the_binary_names_no_deployment() {
+    // No default of ours may be compiled in: scan the sources of the tool.
+    for f in [
+        "main.rs",
+        "apply.rs",
+        "client.rs",
+        "declared.rs",
+        "prune.rs",
+        "verify.rs",
+    ] {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(f))
+                .unwrap();
+        // no host name, no mount path: those come from the caller
+        for bad in ["https://", ".internal", "/ca/ca.crt", "\"/declared\""] {
+            assert!(!text.contains(bad), "{f} contains {bad}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// verify: the APPLY half and exit 1
+
+#[test]
+fn a_refused_membership_is_an_apply_problem_with_exit_1() {
+    let dir = tmpdir("apply-member");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = fake::State::empty();
+    st.refuse.push("mutation AddUserToGroup".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{s}");
+    assert!(
+        s.contains("APPLY: user anna is declared in group app_user but is not a member"),
+        "{s}"
+    );
+    assert!(
+        s.contains("APPLY: user anna is declared in group commons but is not a member"),
+        "{s}"
+    );
+    assert!(
+        s.contains("APPLY: user bert is declared in group app_user but is not a member"),
+        "{s}"
+    );
+    assert!(
+        s.contains("result: apply-problems=3 drift=0 mode=report"),
+        "{s}"
+    );
+    // APPLY lines come before the summary lines, sorted
+    let apply_at = s.find("APPLY:").unwrap();
+    assert!(apply_at < s.find("declared: 2 users").unwrap());
+}
+
+#[test]
+fn a_refused_group_is_an_apply_problem_with_exit_1() {
+    let dir = tmpdir("apply-group");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = fake::State::empty();
+    st.refuse.push("mutation CreateGroup(".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{s}");
+    assert!(
+        s.contains("APPLY: group app_user is declared but missing"),
+        "{s}"
+    );
+    assert!(
+        s.contains("APPLY: group commons is declared but missing"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_refused_group_attribute_is_an_apply_problem_with_exit_1() {
+    let dir = tmpdir("apply-gattr");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = fake::State::empty();
+    st.refuse.push("mutation UpdateGroup(".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{s}");
+    assert!(
+        s.contains("APPLY: group commons attribute gidnumber differs"),
+        "{s}"
+    );
+    assert!(s.contains("result: apply-problems=1 drift=0"), "{s}");
+}
+
+#[test]
+fn a_refused_user_field_is_an_apply_problem_with_exit_1() {
+    let dir = tmpdir("apply-field");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.users.get_mut("bert").unwrap().display_name = "Bert Old".into();
+    st.refuse.push("mutation UpdateUser(".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{s}");
+    assert!(
+        s.contains("APPLY: user bert field displayName differs"),
+        "{s}"
+    );
+}
+
+#[test]
+fn a_lost_avatar_is_an_apply_problem() {
+    let dir = tmpdir("avatar-lost");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.users.get_mut("anna").unwrap().avatar = Some(b"fake-jpeg-bytes".to_vec());
+    st.drop_avatar_on_update = true;
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(1), "{s}");
+    assert!(
+        s.contains("APPLY: user anna lost or changed their avatar"),
+        "{s}"
+    );
+    assert!(s.contains("result: apply-problems=1 drift=0"), "{s}");
+}
+
+// ---------------------------------------------------------------------------
+// verify: the DRIFT half
+
+#[test]
+fn an_extra_live_membership_is_drift_and_is_not_removed() {
+    let dir = tmpdir("drift-member");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.users
+        .get_mut("bert")
+        .unwrap()
+        .groups
+        .push("commons".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[("DRIFT_MODE", "fatal")]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(3), "{s}");
+    assert!(
+        s.contains("DRIFT: user bert is a member of commons in LLDAP but not declared there"),
+        "{s}"
+    );
+    assert!(
+        s.contains("result: apply-problems=0 drift=1 mode=fatal"),
+        "{s}"
+    );
+    assert!(fake.state_json()["users"]["bert"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g == "commons"));
+}
+
+#[test]
+fn a_stale_group_attribute_value_is_drift_then_pruned() {
+    let dir = tmpdir("group-attr");
+    let (u, _, us, gs) = synthetic();
+    // commons no longer declares its gidnumber (the schema still does)
+    let g = json!([{"name":"app_user"},{"name":"commons"}]);
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.group_schema.push(fake::SchemaAttr {
+        name: "gidnumber".into(),
+        attribute_type: "INTEGER".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    st.groups
+        .get_mut("commons")
+        .unwrap()
+        .attributes
+        .insert("gidnumber".into(), vec!["100".into()]);
+    let fake = fake::Fake::start(st);
+
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{s}");
+    assert!(
+        s.contains("DRIFT: group commons has attribute gidnumber in LLDAP but it is not declared"),
+        "{s}"
+    );
+
+    let out = run(&fake, &dir, &[("PRUNE", "true")]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{s}");
+    assert!(
+        s.contains("PRUNE: group commons no longer declares gidnumber: value removed"),
+        "{s}"
+    );
+    assert!(s.contains("result: apply-problems=0 drift=0"), "{s}");
+    assert!(fake.state_json()["groups"]["commons"]["attributes"]
+        .get("gidnumber")
+        .is_none());
+}
+
+#[test]
+fn a_live_list_holding_an_empty_string_is_a_value() {
+    // the shell's `select(length > 0)` kept `[""]`: an undeclared one is drift
+    let dir = tmpdir("empty-string");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.user_schema.push(fake::SchemaAttr {
+        name: "uidnumber".into(),
+        attribute_type: "INTEGER".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    st.users
+        .get_mut("bert")
+        .unwrap()
+        .attributes
+        .insert("uidnumber".into(), vec![String::new()]);
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    let s = stdout(&out);
+    assert_eq!(out.status.code(), Some(0), "{s}");
+    assert!(
+        s.contains("DRIFT: user bert has attribute uidnumber in LLDAP but it is not declared"),
+        "{s}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// transport failures
+
+#[test]
+fn lldap_down_waits_then_exits_4() {
+    let dir = tmpdir("down");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let out = run_url(&unused_url(), &dir, &[]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert_eq!(
+        stdout(&out).matches("waiting for lldap ...").count(),
+        3,
+        "{}",
+        stdout(&out)
+    );
+    assert!(!stdout(&out).contains("=== apply"), "{}", stdout(&out));
+}
+
+#[test]
+fn a_missing_ca_file_exits_4_before_any_contact() {
+    let dir = tmpdir("noca");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &dir, &[("LLDAP_CA_FILE", "/nonexistent/ca.crt")]);
+    assert_eq!(out.status.code(), Some(4), "{}", stderr(&out));
+    assert!(!stdout(&out).contains("waiting for lldap"));
+    assert!(fake.requests().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// what the apply never does
+
+#[test]
+fn the_additive_run_sends_no_delete_or_remove() {
+    let dir = tmpdir("additive");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    // everything undeclared the directory can hold: a user, a group, an extra
+    // membership, a schema attribute and a stale value
+    let mut st = applied_state();
+    st.users.insert(
+        "mallory".into(),
+        user_row("mallory@example.org", "", "", "", &["commons"]),
+    );
+    st.groups.insert(
+        "rogue".into(),
+        fake::GroupRow {
+            id: 90,
+            attributes: BTreeMap::new(),
+        },
+    );
+    st.users
+        .get_mut("bert")
+        .unwrap()
+        .groups
+        .push("commons".into());
+    st.user_schema.push(fake::SchemaAttr {
+        name: "legacy".into(),
+        attribute_type: "STRING".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    st.users
+        .get_mut("anna")
+        .unwrap()
+        .attributes
+        .insert("legacy".into(), vec!["stale".into()]);
+    let fake = fake::Fake::start(st);
+    let before = fake.state_json();
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    for q in mutation_texts(&fake) {
+        let l = q.to_lowercase();
+        assert!(!l.contains("delete"), "additive run sent: {q}");
+        assert!(!l.contains("remove"), "additive run sent: {q}");
+    }
+    let after = fake.state_json();
+    for (id, _) in before["users"].as_object().unwrap() {
+        assert!(after["users"].get(id).is_some(), "user {id} vanished");
+    }
+    for (name, _) in before["groups"].as_object().unwrap() {
+        assert!(after["groups"].get(name).is_some(), "group {name} vanished");
+    }
+    assert_eq!(
+        after["users"]["bert"]["groups"],
+        before["users"]["bert"]["groups"]
+    );
+    assert_eq!(
+        after["users"]["anna"]["attributes"]["legacy"],
+        json!(["stale"])
+    );
+}
+
+#[test]
+fn prune_never_deletes_a_user_a_group_or_a_membership() {
+    let dir = tmpdir("prune-safe");
+    let (u, g, us, gs) = synthetic();
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.users.insert(
+        "mallory".into(),
+        user_row("mallory@example.org", "", "", "", &["commons"]),
+    );
+    st.groups.insert(
+        "rogue".into(),
+        fake::GroupRow {
+            id: 90,
+            attributes: BTreeMap::new(),
+        },
+    );
+    st.users
+        .get_mut("bert")
+        .unwrap()
+        .groups
+        .push("commons".into());
+    st.user_schema.push(fake::SchemaAttr {
+        name: "legacy".into(),
+        attribute_type: "STRING".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[("PRUNE", "true")]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    for q in mutation_texts(&fake) {
+        for bad in [
+            "DeleteUserQuery",
+            "DeleteGroupQuery",
+            "RemoveUserFromGroup",
+            "removeUserFromGroup",
+            "deleteUser(",
+            "deleteGroup(",
+        ] {
+            assert!(!q.contains(bad), "prune run sent: {q}");
+        }
+    }
+    let after = fake.state_json();
+    assert!(after["users"].get("mallory").is_some());
+    assert!(after["groups"].get("rogue").is_some());
+    assert!(after["users"]["bert"]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|g| g == "commons"));
+}
+
+// ---------------------------------------------------------------------------
+// the declaration, as the shell's split read it
+
+#[test]
+fn objects_are_applied_in_file_glob_order_and_the_last_duplicate_wins() {
+    // The shell wrote `<name>.json` per object and walked the glob bytewise:
+    // "ann-b.json" < "ann.c.json" < "ann.json" ('-' < '.', then 'c' < 'j'),
+    // the reverse of sorting the bare ids ("ann" < "ann-b" < "ann.c").
+    let dir = tmpdir("order");
+    let (_, _, us, gs) = synthetic();
+    let users = json!([
+        {"id":"ann","email":"ann@example.org"},
+        {"id":"ann-b","email":"annb@example.org"},
+        {"id":"ann.c","email":"annc@example.org"}
+    ]);
+    let groups = json!([{"name":"grp"},{"name":"grp-b"},{"name":"grp.c"}]);
+    write_decl(&dir, users, groups, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    assert_eq!(
+        sent_vars(&fake, "mutation CreateUser(", &["user", "id"]),
+        vec!["ann-b", "ann.c", "ann"]
+    );
+    assert_eq!(
+        sent_vars(&fake, "mutation CreateGroup(", &["name"]),
+        vec!["grp-b", "grp.c", "grp"]
+    );
+}
+
+#[test]
+fn a_duplicate_id_is_applied_once_the_last_one_wins() {
+    let dir = tmpdir("dup");
+    let (_, _, us, gs) = synthetic();
+    let users = json!([
+        {"id":"anna","email":"first@example.org","displayName":"First Wins Not"},
+        {"id":"anna","email":"second@example.org","displayName":"Second"}
+    ]);
+    write_decl(&dir, users, json!([{"name":"grp"}]), us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let _ = run(&fake, &dir, &[]);
+    for q in fake.write_requests() {
+        assert!(
+            !q.contains("First Wins Not"),
+            "first duplicate was sent: {q}"
+        );
+    }
+    assert_eq!(fake.state_json()["users"]["anna"]["displayName"], "Second");
+    assert_eq!(
+        sent_vars(&fake, "mutation CreateUser(", &["user", "id"]),
+        vec!["anna"]
+    );
+}
+
+#[test]
+fn avatar_source_keys_are_refused_with_exit_2() {
+    for key in [
+        "avatar_file",
+        "avatar_url",
+        "gravatar_avatar",
+        "weserv_avatar",
+    ] {
+        let dir = tmpdir("avatar-key");
+        let (mut u, g, us, gs) = synthetic();
+        u[1][key] = json!("x");
+        write_decl(&dir, u, g, us, gs);
+        let fake = fake::Fake::start(fake::State::empty());
+        let out = run(&fake, &dir, &[]);
+        assert_eq!(out.status.code(), Some(2), "{key}: {}", stdout(&out));
+        assert!(
+            stderr(&out).contains(&format!("users.json declares {key}")),
+            "{}",
+            stderr(&out)
+        );
+        assert!(fake.requests().is_empty(), "{key}: no contact");
+    }
+}
+
+#[test]
+fn a_null_attribute_next_to_another_dies_after_the_user_exists_as_in_the_shell() {
+    let dir = tmpdir("null-attr");
+    let (mut u, g, us, gs) = synthetic();
+    u[1]["uidnumber"] = json!(null);
+    u[1]["mailalias"] = json!(["b@example.org"]);
+    write_decl(&dir, u, g, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("user bert: invalid JSON text"),
+        "{}",
+        stderr(&out)
+    );
+    let st = fake.state_json();
+    // users go in file order, anna first: the run died while applying bert,
+    // after its create and before its attributes and its verify
+    assert!(st["users"].get("anna").is_some());
+    assert!(st["users"].get("bert").is_some());
+    assert!(st["users"]["bert"]["attributes"]
+        .as_object()
+        .unwrap()
+        .is_empty());
+    assert!(!stdout(&out).contains("=== verify ==="));
+
+    // a lone null value is just skipped
+    let dir = tmpdir("null-alone");
+    let (mut u, g, us, gs) = synthetic();
+    u[1]["uidnumber"] = json!(null);
+    write_decl(&dir, u, g, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+#[test]
+fn a_null_group_attribute_next_to_another_dies_the_same_way() {
+    let dir = tmpdir("null-gattr");
+    let (u, _, us, gs) = synthetic();
+    let g = json!([{"name":"grp","gidnumber":null,"other":"v"}]);
+    write_decl(&dir, u, g, us, gs);
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", stdout(&out));
+    assert!(
+        stderr(&out).contains("group grp: invalid JSON text"),
+        "{}",
+        stderr(&out)
+    );
 }

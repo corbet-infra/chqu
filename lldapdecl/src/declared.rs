@@ -1,8 +1,10 @@
 //! The declaration: the four JSON files of `DECLARED_DIR`, read and checked the
 //! way the shell checked them (each an array, no password declared, plain
 //! names), and kept in file order. The upstream script read its one-file-per
-//! object directories in filename order (`${DIR}/*.json` under bash glob), so
-//! the apply walks users and groups sorted by id / name.
+//! object directories in glob order (`${DIR}/*.json`, bytewise in the C
+//! locale), where each object was written to `<id>.json` (`<name>.json`) and a
+//! later object with the same id overwrote the earlier one; `file_order`
+//! reproduces that for the apply.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,6 +52,27 @@ impl Declaration {
     }
 }
 
+/// The user keys of the upstream script that name an avatar source.
+const AVATAR_KEYS: [&str; 4] = [
+    "avatar_file",
+    "avatar_url",
+    "gravatar_avatar",
+    "weserv_avatar",
+];
+
+/// The objects in the order the upstream script walked them: one file
+/// `<name>.json` per object (a later object with the same name overwrites the
+/// earlier one), files taken in bytewise glob order. This differs from sorting
+/// by the bare name when one name is a prefix of another followed by `-` or
+/// `.` (`ann-b.json` sorts before `ann.json`).
+pub fn file_order<'a>(objects: &'a [Value], key: &str) -> Vec<&'a Value> {
+    let mut files: BTreeMap<String, &'a Value> = BTreeMap::new();
+    for o in objects {
+        files.insert(format!("{}.json", display_name(o, key)), o);
+    }
+    files.into_values().collect()
+}
+
 fn names_of(schema: &[Value]) -> Vec<String> {
     schema
         .iter()
@@ -89,6 +112,18 @@ pub fn load(dir: &Path) -> Result<Declaration, String> {
         .any(|u| u.get("password").is_some() || u.get("password_file").is_some())
     {
         return Err("users.json declares a password: passwords are never declared".to_owned());
+    }
+    // The upstream script honoured avatar sources (a file, a download, a
+    // gravatar); this tool only ever carries the live avatar over. A silent
+    // drop would hide the difference, so such a declaration is refused.
+    for u in &decl.users {
+        for key in AVATAR_KEYS {
+            if u.get(key).is_some() {
+                return Err(format!(
+                    "users.json declares {key}: avatar sources are not supported, the live avatar is carried over"
+                ));
+            }
+        }
     }
     // The split checked every name against ^[a-z0-9][a-z0-9._@-]*$ and named
     // the file it came from: users first (split is called for users, then groups).

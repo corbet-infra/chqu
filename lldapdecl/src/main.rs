@@ -14,16 +14,17 @@
 //!   5. verify against the live directory: `APPLY:` problems exit 1,
 //!      `DRIFT:` lines exit 3 in DRIFT_MODE=fatal (0 in report).
 //!
-//! Environment: LLDAP_URL (default the in-cluster TLS front),
-//! LLDAP_CA_FILE (default /ca/ca.crt), LLDAP_ADMIN_USERNAME (default admin),
-//! LLDAP_ADMIN_PASSWORD (required), DECLARED_DIR (default /declared),
-//! DRIFT_MODE (report|fatal, default report), PRUNE (true|false, default
-//! false). The test-only LLDAPDECL_HEALTH_TRIES / LLDAPDECL_HEALTH_DELAY_MS
+//! Environment: LLDAP_URL, LLDAP_CA_FILE, LLDAP_ADMIN_PASSWORD and
+//! DECLARED_DIR are required (no default names a deployment: unset or empty
+//! is exit 1); LLDAP_ADMIN_USERNAME (default admin), DRIFT_MODE
+//! (report|fatal, default report), PRUNE (true|false, default false).
+//! The test-only LLDAPDECL_HEALTH_TRIES / LLDAPDECL_HEALTH_DELAY_MS
 //! shorten the wait loop; unset means 30 tries every 5 seconds, as the shell.
 //!
-//! Exit codes: 0 ok (drift allowed in report mode), 1 apply problems or a
-//! failed prune/query check, 2 usage errors (password declared, unsafe name,
-//! bad DRIFT_MODE/PRUNE, unreadable declaration), 3 drift in fatal mode,
+//! Exit codes: 0 ok (drift allowed in report mode), 1 apply problems, a
+//! failed prune/query check or a missing required variable, 2 usage errors
+//! (password or avatar source declared, unsafe name, bad DRIFT_MODE/PRUNE,
+//! unreadable declaration, unusable attribute list), 3 drift in fatal mode,
 //! 4 protocol failures (LLDAP unreachable, login impossible) where the shell
 //! died inside a curl/jq pipeline.
 //!
@@ -69,6 +70,17 @@ fn env_or(key: &str, default: &str) -> String {
     }
 }
 
+/// A required variable: unset or empty is exit 1, like the password.
+fn required(key: &str) -> Result<String, RunError> {
+    match std::env::var(key) {
+        Ok(v) if !v.is_empty() => Ok(v),
+        _ => Err(RunError::Exit(
+            1,
+            format!("lldapdecl: {key}: {key} is required"),
+        )),
+    }
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(code) => ExitCode::from(code),
@@ -82,15 +94,14 @@ fn main() -> ExitCode {
 fn run() -> Result<u8, RunError> {
     // The shell read its contract in this order, under `set -u`: an unset or
     // empty LLDAP_ADMIN_PASSWORD aborts before anything else (exit 1, the
-    // shell's own message); DRIFT_MODE and PRUNE are validated (exit 2)
-    // before the server is touched.
-    let password = std::env::var("LLDAP_ADMIN_PASSWORD").unwrap_or_default();
-    if password.is_empty() {
-        return Err(RunError::Exit(
-            1,
-            "lldapdecl: LLDAP_ADMIN_PASSWORD: LLDAP_ADMIN_PASSWORD is required".into(),
-        ));
-    }
+    // shell's own message). The three variables that used to carry a
+    // deployment's default (the front, its CA file, the declaration
+    // directory) are required in the same place; then DRIFT_MODE and PRUNE
+    // are validated (exit 2) before the server is touched.
+    let password = required("LLDAP_ADMIN_PASSWORD")?;
+    let url = required("LLDAP_URL")?;
+    let ca_file = required("LLDAP_CA_FILE")?;
+    let declared_dir = required("DECLARED_DIR")?;
     let drift_mode = env_or("DRIFT_MODE", "report");
     if drift_mode != "report" && drift_mode != "fatal" {
         return Err(RunError::Exit(
@@ -105,14 +116,11 @@ fn run() -> Result<u8, RunError> {
         _ => return Err(RunError::Exit(2, "PRUNE must be true or false".into())),
     };
     let cfg = Config {
-        url: env_or(
-            "LLDAP_URL",
-            "https://lldap.lldap.svc.k8s.fra.brh.corbet.internal:17443",
-        ),
-        ca_file: env_or("LLDAP_CA_FILE", "/ca/ca.crt"),
+        url,
+        ca_file,
         username: env_or("LLDAP_ADMIN_USERNAME", "admin"),
         password,
-        declared_dir: PathBuf::from(env_or("DECLARED_DIR", "/declared")),
+        declared_dir: PathBuf::from(declared_dir),
         drift_mode,
         prune,
     };

@@ -13,36 +13,27 @@ use crate::{RunError, PROTOCOL_EXIT};
 pub const Q_VERIFY: &str = "{ users { id email displayName firstName lastName avatar groups { displayName } attributes { name value } } groups { displayName attributes { name value } } schema { userSchema { attributes { name isHardcoded } } groupSchema { attributes { name isHardcoded } } } }";
 
 /// The live values of one attribute, sorted, `None` when the object has none
-/// with a non-empty value (the shell's `attr`): all rows of that name are
-/// merged, each row's value list contributes its non-empty strings.
+/// (the shell's `attr`: `[.attributes[]? | select(.name == $n) | .value |
+/// select(length > 0) | sort] | first`). Only the first row of that name with
+/// a non-empty value list counts, and a list holding an empty string is a
+/// value like any other (`[""]` is not "no value").
 fn attr(live_obj: &Value, name: &str) -> Option<Vec<String>> {
-    let mut values: Vec<String> = Vec::new();
-    if let Some(attrs) = live_obj.get("attributes").and_then(Value::as_array) {
-        for a in attrs {
-            if a.get("name").and_then(Value::as_str) != Some(name) {
-                continue;
-            }
-            match a.get("value") {
-                Some(Value::Array(items)) => {
-                    for it in items {
-                        if let Some(s) = it.as_str() {
-                            if !s.is_empty() {
-                                values.push(s.to_owned());
-                            }
-                        }
-                    }
-                }
-                Some(Value::String(s)) if !s.is_empty() => values.push(s.clone()),
-                _ => {}
-            }
+    let attrs = live_obj.get("attributes").and_then(Value::as_array)?;
+    for a in attrs {
+        if a.get("name").and_then(Value::as_str) != Some(name) {
+            continue;
         }
-    }
-    if values.is_empty() {
-        None
-    } else {
+        let Some(items) = a.get("value").and_then(Value::as_array) else {
+            continue;
+        };
+        if items.is_empty() {
+            continue;
+        }
+        let mut values: Vec<String> = items.iter().map(crate::apply::tostring).collect();
         values.sort();
-        Some(values)
+        return Some(values);
     }
+    None
 }
 
 /// The declared values of one attribute in the same shape (the shell's
@@ -317,4 +308,28 @@ pub fn verify(
 fn decode_b64(s: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.decode(s).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn attr_takes_the_first_row_with_a_non_empty_list() {
+        let o = json!({"attributes": [
+            {"name": "x", "value": []},
+            {"name": "y", "value": ["other"]},
+            {"name": "x", "value": ["b", "a"]},
+            {"name": "x", "value": ["c"]},
+        ]});
+        assert_eq!(attr(&o, "x"), Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(attr(&o, "z"), None);
+    }
+
+    #[test]
+    fn attr_keeps_a_list_holding_the_empty_string() {
+        let o = json!({"attributes": [{"name": "x", "value": [""]}]});
+        assert_eq!(attr(&o, "x"), Some(vec![String::new()]));
+    }
 }
