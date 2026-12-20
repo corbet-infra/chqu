@@ -1,0 +1,12 @@
+schema = 1
+
+[[program]]
+name = "lldapdecl"
+kind = "binary"
+product = true
+version = "lldapdecl/Cargo.toml"
+platforms = ["linux-x86_64"]
+build = ["ccid", "check", "--repo", ".", "--check", "lldapdecl-release-build"]
+
+[program.artifacts]
+linux-x86_64 = "lldapdecl-v{version}-x86_64-unknown-linux-musl"

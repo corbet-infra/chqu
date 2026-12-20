@@ -25,9 +25,22 @@ checks = ["lldapdecl-rust"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
-# No package needs a tool beyond the Rust toolchain, which [toolchain] provides (proto and moon are always provided); [toolchain]
-# is read by the job runtime only, so an empty [runtime] is declared with it.
+# The release of lldapdecl is cut by cidr's release flow (.ci/release.toml; forge release only, no registry):
+# one static x86_64 Linux binary, lldapdecl (one [[program]] with product = true), built only when a release is dispatched;
+# promotion adds SHA256SUMS. The tag is lldapdecl-v<version>.
+[checks.lldapdecl-release-build]
+kind = "commands"
+commands = [["bash", ".ci/lldapdecl-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
+[publish]
+
+# Manifest-wide: every tool reaches every check. The musl C compiler is for the release build's `ring` (the pinned-nixpkgs
+# block of .ci/lldapdecl-release-build.sh obtains the same compiler for the bare cidr run, where [runtime] is not wrapped).
+# No package needs a tool beyond the Rust toolchain for verify, which [toolchain] provides (proto and moon are always
+# provided); [toolchain] is read by the job runtime only, so [runtime] is declared with it.
 [runtime]
-tools = []
+tools = ["pkgsCross.musl64.stdenv.cc"]
 
 [toolchain]
