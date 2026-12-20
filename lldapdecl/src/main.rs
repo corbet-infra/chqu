@@ -1,7 +1,7 @@
 //! lldapdecl: apply the declared users, groups and memberships to LLDAP in
 //! additive mode, prune undeclared attributes when asked, then verify and
-//! report drift. A Rust rewrite of the shell program `declared/apply.sh`
-//! (bash, jq, jo, curl, and the upstream `/app/bootstrap.sh` of lldap v0.6.3):
+//! report drift. A Rust rewrite of the shell program that applied a
+//! declaration (bash, jq, jo, curl, and the upstream bootstrap of lldap v0.6.3):
 //! same environment contract, same messages, same exit codes.
 //!
 //!   1. check the declaration (each file an array, no password, plain names);

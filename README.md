@@ -11,7 +11,7 @@ and its own manifest. Today there is one.
 
 | Package | Kind | What | Where | Consumer |
 |---|---|---|---|---|
-| `lldapdecl` | Rust crate: the command `lldapdecl` | Applies the declared users, groups, memberships and schema attributes to LLDAP additively (never deletes a user, a group or a membership), optionally prunes undeclared custom attributes, then verifies the live directory and reports drift (`APPLY:` / `DRIFT:` lines, exit 1 / 3). A rewrite of the shell program `declared/apply.sh` and the upstream `bootstrap.sh` it drove (lldap v0.6.3) as one Rust binary with the same environment contract. | [`lldapdecl/`](lldapdecl/) (`src/`, `tests/`, `examples/`) | the Kubernetes Job `lldap-declared` in the infrastructure workloads repository (see `lldapdecl/README.md` for the environment and exit codes) |
+| `lldapdecl` | Rust crate: the command `lldapdecl` | Applies the declared users, groups, memberships and schema attributes to LLDAP additively (never deletes a user, a group or a membership), optionally prunes undeclared custom attributes, then verifies the live directory and reports drift (`APPLY:` / `DRIFT:` lines, exit 1 / 3). A rewrite of the shell program that applied a declaration to LLDAP (driving the upstream bootstrap of lldap v0.6.3) as one Rust binary with the same environment contract. | [`lldapdecl/`](lldapdecl/) (`src/`, `tests/`, `examples/`) | a Kubernetes Job in the deployment repository (see `lldapdecl/README.md` for the environment and exit codes) |
 
 The packages are independent: each is its own Rust crate with its own
 `Cargo.toml` and `Cargo.lock`, and there is no root workspace. Build and test

@@ -3,7 +3,6 @@ name = "lldapdecl"
 version = "0.1.0"
 edition = "2021"
 description = "Apply declared users, groups, memberships and schema attributes to LLDAP, then verify and report drift"
-repository = "https://git.corbet.ch/corbet-infra/chqu"
 publish = false
 
 [[bin]]
