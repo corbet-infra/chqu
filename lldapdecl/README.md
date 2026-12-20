@@ -81,12 +81,14 @@ Everything from `=== verify ===` on, the `=== apply` / `=== prune` /
 except where a pipeline stage dies (below). Known differences, all deliberate:
 
 - A pipeline stage that fails exits with the program's own codes, not with the
-  status of the failed shell stage: an HTTP error on a read (the shell's
-  `curl` 22 through `pipefail`) and a read result without `data.users` (the
-  shell's `jq` 5) exit 4; a schema element that is not an object exits 2, and
-  before any server contact, where the shell's verify `jq` failed with 5 after
-  the bootstrap had already written. Every stage that failed the shell program
-  still fails, never later than it did.
+  status of the failed shell stage: an HTTP error on any query or prune
+  mutation (the shell's `curl` 22 through `pipefail`), and an avatar read
+  without `data.users` (the shell's `jq` 5), exit 4; the verify and prune reads
+  without `data.users` exit 1, as the shell's `jq -e` checks did; a schema
+  element that is not an object exits 2, and before any server contact, where
+  the shell's verify `jq` failed with 5 after the bootstrap had already
+  written. Every stage that failed the shell program still fails, never later
+  than it did.
 
 - The upstream script's own chatter while applying is not printed.
 - `LLDAP_URL`, `LLDAP_CA_FILE` and `DECLARED_DIR` have no default (the shell
