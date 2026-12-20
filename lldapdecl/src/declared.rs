@@ -97,6 +97,13 @@ pub fn load(dir: &Path) -> Result<Declaration, String> {
             .clone();
         arrays.insert(f, arr);
     }
+    // The shell's verify ran `jq` over the schema files (`map(.name)`), which fails on an element that is not an object
+    // (under `pipefail`, the script with it): refuse such a file here, before any server contact.
+    for f in ["user-schema", "group-schema"] {
+        if arrays[f].iter().any(|a| !(a.is_object() || a.is_null())) {
+            return Err(format!("{f}.json holds an element that is not an object"));
+        }
+    }
     let decl = Declaration {
         users: arrays.remove("users").unwrap_or_default(),
         groups: arrays.remove("groups").unwrap_or_default(),

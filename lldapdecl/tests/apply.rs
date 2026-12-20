@@ -1024,3 +1024,215 @@ fn a_null_group_attribute_next_to_another_dies_the_same_way() {
         stderr(&out)
     );
 }
+
+// ---------------------------------------------------------------------------
+// every stage of the old pipelines (apply.sh ran under `set -euo pipefail`)
+
+/// The old `avatars_before=$(gql '{ users { id avatar } }' | jq -c ...)`: a failing `gql` (curl -f on an HTTP error) or a
+/// failing `jq` (an answer with `data: null`) killed the script before the first write. Going on would let the upstream
+/// update null every avatar it was not handed.
+#[test]
+fn a_failed_avatar_read_stops_the_run_before_any_write() {
+    let (u, g, us, gs) = synthetic();
+    for (tag, http) in [("avatarhttp", true), ("avatarerrors", false)] {
+        let dir = tmpdir(tag);
+        write_decl(&dir, u.clone(), g.clone(), us.clone(), gs.clone());
+        let mut st = applied_state();
+        st.users.get_mut("anna").unwrap().avatar = Some(vec![1, 2, 3]);
+        if http {
+            st.fail_query_http.push("{ users { id avatar } }".into());
+        } else {
+            st.fail_query_errors.push("{ users { id avatar } }".into());
+        }
+        let fake = fake::Fake::start(st);
+        let out = run(&fake, &dir, &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(4),
+            "{tag}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(
+            !stdout(&out).contains("=== apply"),
+            "{tag}: {}",
+            stdout(&out)
+        );
+        assert!(
+            mutation_texts(&fake).is_empty(),
+            "{tag}: a write went out: {:?}",
+            mutation_texts(&fake)
+        );
+        assert_eq!(
+            fake.state_json()["users"]["anna"]["avatar"],
+            applied_avatar(&[1, 2, 3]),
+            "{tag}"
+        );
+    }
+}
+
+fn applied_avatar(bytes: &[u8]) -> serde_json::Value {
+    use base64::Engine;
+    json!(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// The old `findings=$(jq ... | sort -u)` read the live directory from a file written by `gql`: a failed `gql` (HTTP error)
+/// killed the script, and an answer without `data.users` made the `jq -e` check print "the LLDAP query failed" and exit 1.
+/// Neither may end in a green "result: apply-problems=0".
+#[test]
+fn a_failed_verify_read_never_reports_a_result() {
+    let (u, g, us, gs) = synthetic();
+    for (tag, http, code) in [("verifyhttp", true, 4), ("verifyerrors", false, 1)] {
+        let dir = tmpdir(tag);
+        write_decl(&dir, u.clone(), g.clone(), us.clone(), gs.clone());
+        let mut st = applied_state();
+        let q = "users { id email displayName firstName lastName avatar groups";
+        if http {
+            st.fail_query_http.push(q.into());
+        } else {
+            st.fail_query_errors.push(q.into());
+        }
+        let fake = fake::Fake::start(st);
+        let out = run(&fake, &dir, &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{tag}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(
+            stdout(&out).contains("=== verify ==="),
+            "{tag}: {}",
+            stdout(&out)
+        );
+        assert!(!stdout(&out).contains("result:"), "{tag}: {}", stdout(&out));
+    }
+}
+
+/// The old verify program ran `jq` over the declared schema files: an element that is not an object made the jq program
+/// fail, and under pipefail the script with it (exit 5), before any "result:" line.
+#[test]
+fn a_declared_schema_that_is_not_a_list_of_objects_never_verifies_green() {
+    let (u, g, _us, gs) = synthetic();
+    let dir = tmpdir("schemaelem");
+    write_decl(&dir, u, g, json!([1]), gs);
+    let fake = fake::Fake::start(applied_state());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("user-schema.json holds an element that is not an object"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(fake.requests().is_empty(), "no server contact");
+    assert!(
+        !stdout(&out).contains("result: apply-problems=0"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// The prune step: the old `gql ... >schema.json` died on an HTTP error (curl -f, a stage of the `gql` pipeline) and its
+/// `jq -e` check printed "the LLDAP schema query failed" for an answer without a schema (exit 1); `out=$(gql "$mutation")`
+/// died the same way on an HTTP error. No prune line may be printed for a mutation that never went through.
+#[test]
+fn a_failed_prune_stage_stops_the_prune_with_the_old_codes() {
+    let (u, g, us, gs) = synthetic();
+    let stale = || {
+        let mut st = applied_state();
+        st.user_schema.push(fake::SchemaAttr {
+            name: "legacy".into(),
+            attribute_type: "STRING".into(),
+            is_list: false,
+            is_visible: true,
+            is_editable: false,
+            is_hardcoded: false,
+        });
+        st
+    };
+    for (tag, http, errors, code, needle) in [
+        ("schemahttp", Some("{ schema { userSchema"), None, 4, ""),
+        (
+            "schemaerrors",
+            None,
+            Some("{ schema { userSchema"),
+            1,
+            "the LLDAP schema query failed",
+        ),
+        ("mutationhttp", Some("deleteUserAttribute"), None, 4, ""),
+    ] {
+        let dir = tmpdir(tag);
+        write_decl(&dir, u.clone(), g.clone(), us.clone(), gs.clone());
+        let mut st = stale();
+        st.fail_query_http.extend(http.map(String::from));
+        st.fail_query_errors.extend(errors.map(String::from));
+        let fake = fake::Fake::start(st);
+        let out = run(&fake, &dir, &[("PRUNE", "true")]);
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{tag}: {}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+        assert!(stderr(&out).contains(needle), "{tag}: {}", stderr(&out));
+        assert!(!stdout(&out).contains("PRUNE:"), "{tag}: {}", stdout(&out));
+        assert!(
+            !stdout(&out).contains("=== verify"),
+            "{tag}: {}",
+            stdout(&out)
+        );
+        assert!(
+            fake.state_json()["userSchema"]
+                .to_string()
+                .contains("legacy"),
+            "{tag}: the attribute stays"
+        );
+    }
+}
+
+/// The old `grep -oE '"[^"]*"' <<<"$mutation" | grep -qvE '^"[A-Za-z0-9._-]+$"'`: a live schema attribute whose name is
+/// not plain is never put into a mutation; the prune stops with exit 1 and nothing is deleted.
+#[test]
+fn a_prune_name_that_is_not_plain_is_refused_before_any_write() {
+    let (u, g, us, gs) = synthetic();
+    let dir = tmpdir("unsafeprune");
+    write_decl(&dir, u, g, us, gs);
+    let mut st = applied_state();
+    st.user_schema.push(fake::SchemaAttr {
+        name: "odd name".into(),
+        attribute_type: "STRING".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[("PRUNE", "true")]);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    assert!(
+        stderr(&out).contains("PRUNE refused, unsafe name:"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !mutation_texts(&fake)
+            .iter()
+            .any(|m| m.contains("deleteUserAttribute")),
+        "{:?}",
+        mutation_texts(&fake)
+    );
+}

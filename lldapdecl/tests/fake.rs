@@ -86,6 +86,12 @@ pub struct State {
     /// Test hook: a mutation whose whitespace-collapsed text contains one of
     /// these substrings is answered with a GraphQL error and changes nothing.
     pub refuse: Vec<String>,
+    /// Test hook: a query or mutation whose whitespace-collapsed text contains one of these substrings is answered with HTTP 500
+    /// (what `curl -f` fails on, the left stage of the shell's `gql | jq`).
+    pub fail_query_http: Vec<String>,
+    /// Test hook: a query whose collapsed text contains one of these substrings is answered with HTTP 200 and
+    /// `{"errors": [...], "data": null}` (a GraphQL error, what the shell's `jq` stage choked on).
+    pub fail_query_errors: Vec<String>,
     /// Test hook: every `updateUser` mutation clears the user's avatar, as an
     /// upstream update that is not handed the avatar would.
     pub drop_avatar_on_update: bool,
@@ -438,6 +444,31 @@ fn respond(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &Value) ->
     }
     if method == "POST" && path == "/api/graphql" {
         let mut st = state.lock().expect("lock");
+        let compact = body
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if st
+            .fail_query_http
+            .iter()
+            .any(|r| compact.contains(r.as_str()))
+        {
+            return (500, json!({"error": "the fake fails this query"}));
+        }
+        if !compact.contains("mutation")
+            && st
+                .fail_query_errors
+                .iter()
+                .any(|r| compact.contains(r.as_str()))
+        {
+            return (
+                200,
+                json!({"errors": [{"message": "the fake fails this query"}], "data": null}),
+            );
+        }
         return (200, graphql(&mut st, body));
     }
     (404, json!({"error": "not found"}))

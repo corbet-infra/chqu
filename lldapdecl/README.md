@@ -67,10 +67,11 @@ Test-only (unset in production): `LLDAPDECL_HEALTH_TRIES` and
 0 ok (drift tolerated in report mode) · 1 apply problems, failed prune or
 query check, a required variable missing · 2 usage errors (password or
 avatar source declared, unsafe name, bad `DRIFT_MODE`/`PRUNE`, declaration
-not an array or unreadable, a null attribute value next to another custom
-attribute) · 3 drift in
+not an array or unreadable, a schema file with an element that is not an
+object, a null attribute value next to another custom attribute) · 3 drift in
 fatal mode · 4 protocol failures (LLDAP unreachable, login impossible, the
-CA file unreadable) — the codes the shell surfaced only through a died
+CA file unreadable, a query or a prune mutation answered with an HTTP error, the
+avatar query answered without a list of users) — the codes the shell surfaced only through a died
 curl/jq pipeline.
 
 ## Differences from the shell program

@@ -216,30 +216,37 @@ fn read_avatars(
         .filter_map(|u| u.get("id").and_then(|v| v.as_str()))
         .collect();
     let mut out = BTreeMap::new();
-    if let Some(users) = v
+    // The shell's `gql ... | jq -c '[.data.users[] | ...]'` died when the answer had no `data.users` list (an answer
+    // that carries `errors` and `data: null`): under `pipefail` and `set -e` before the first write, as here. Going on
+    // would let the upstream update null every avatar it was not handed.
+    let Some(users) = v
         .get("data")
         .and_then(|d| d.get("users"))
         .and_then(|u| u.as_array())
-    {
-        for u in users {
-            let Some(id) = u.get("id").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let avatar = u.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
-            if avatar.is_empty() || !declared_ids.contains(id) {
-                continue;
+    else {
+        return Err(RunError::Exit(
+            PROTOCOL_EXIT,
+            "the avatar query answered no list of users".into(),
+        ));
+    };
+    for u in users {
+        let Some(id) = u.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let avatar = u.get("avatar").and_then(|v| v.as_str()).unwrap_or("");
+        if avatar.is_empty() || !declared_ids.contains(id) {
+            continue;
+        }
+        match base64::engine::general_purpose::STANDARD.decode(avatar) {
+            Ok(bytes) => {
+                out.insert(id.to_owned(), bytes);
             }
-            match base64::engine::general_purpose::STANDARD.decode(avatar) {
-                Ok(bytes) => {
-                    out.insert(id.to_owned(), bytes);
-                }
-                Err(_) => {
-                    // The shell's `base64 -d` died with exit 1 here.
-                    return Err(RunError::Exit(
-                        1,
-                        format!("the avatar of user {id} is not base64"),
-                    ));
-                }
+            Err(_) => {
+                // The shell's `base64 -d` died with exit 1 here.
+                return Err(RunError::Exit(
+                    1,
+                    format!("the avatar of user {id} is not base64"),
+                ));
             }
         }
     }
