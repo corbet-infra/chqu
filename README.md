@@ -31,8 +31,9 @@ of the crates run the programs on them.
 | `oidc-declaration` | `oidc-clients.json` | `pocketdecl` |
 | `user-claims` | `user-claims.json` | `pocketdecl` |
 
-A schema does not say everything a program checks: `lldapdecl` also refuses avatar
-sources and names that do not match `^[a-z0-9][a-z0-9._@-]*$`.
+The tests change the valid examples one value at a time and require the schema and
+the program to refuse the same documents. One rule a JSON Schema cannot say:
+`lldapdecl` also refuses a user or group key that no schema file declares.
 
 ## The drift report
 

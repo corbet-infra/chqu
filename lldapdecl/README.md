@@ -4,8 +4,10 @@ Apply the declared users, groups and memberships to LLDAP additively, prune
 undeclared custom attributes when asked, then verify the live directory and
 report drift. A Rust rewrite of a shell program (bash + jq + jo + curl +
 upstream `bootstrap.sh`); same environment contract, same messages, same exit
-codes. No password is ever declared: a new user is created without one and
-sets it through the LLDAP reset flow.
+codes, stricter where the old one could call a declaration applied that was not
+carried out, or wrote over what it does not name (below). No password is ever
+declared: a new user is created without one and sets it through the LLDAP reset
+flow.
 
 ## What it does
 
@@ -14,25 +16,39 @@ sets it through the LLDAP reset flow.
    that declares `password` or `password_file` or an avatar source
    (`avatar_file`, `avatar_url`, `gravatar_avatar`, `weserv_avatar`) is
    refused (exit 2), as is a user id or group name that is not plain
-   (`^[a-z0-9][a-z0-9._@-]*$`).
+   (`^[a-z0-9][a-z0-9._@-]*$`). So is what the server would ignore: a user key
+   that is neither `id`, `email`, `displayName`, `firstName`, `lastName`,
+   `groups` nor an attribute of `user-schema.json`, a group key that is neither
+   `name` nor an attribute of `group-schema.json`, an element without its `id` or
+   `name`, and `groups` that are not a list of names.
 2. Waits for LLDAP (`GET /health`, up to 30 tries), logs in with
    `LLDAP_ADMIN_USERNAME` / `LLDAP_ADMIN_PASSWORD`, and reads the live avatars
    of the declared users. The upstream update would null an avatar it is not
-   handed, so each live avatar is sent back with its user's mutation.
+   handed, so each live avatar is sent back with its user's mutation. Before the
+   first write the whole live directory is read once: an answer that carries
+   errors or lacks a field stops the run and nothing is changed.
 3. **Adds**: creates the schema attributes, groups and users the declaration
    names (in the upstream script's order: group schemas, user schemas,
    groups, users; within users and groups in the order of the shell's
    one-file-per-object split: `<id>.json` bytewise, a later duplicate id
    replacing the earlier), updates the
    fields and custom attributes of what exists, and adds the declared
-   memberships. It never deletes a user, a group or a membership.
+   memberships. An update leaves out `email`, `displayName`, `firstName` and
+   `lastName` where the declaration does not name them (missing or `null`), so
+   the live value stays; a declared `""` is a value and is written. It never
+   deletes a user, a group or a membership.
 4. With `PRUNE=true`, deletes custom schema attributes the declaration no
    longer declares and removes attribute values a declared object no longer
    declares, printing one `PRUNE:` line per action. Every name put into a
    mutation is checked against `^[A-Za-z0-9._-]+$` first.
 5. **Verifies** against the live directory and prints `APPLY:` problems (a
-   declared object, membership or field missing or different; exit 1) and
-   `DRIFT:` lines (live but not declared; exit 3 in `DRIFT_MODE=fatal`, which
+   declared object, schema attribute, membership or field missing or different,
+   including a schema attribute the server refused, whether or not anything uses
+   it, and a declared `attributeType`, `isList`, `isEditable` or `isVisible` that
+   differs from the live one, which LLDAP cannot change; exit 1) and
+   `DRIFT:` lines (live but not declared, including a standard field of a
+   declared user and a flag of a declared attribute that the declaration does
+   not name; exit 3 in `DRIFT_MODE=fatal`, which
    is what production runs, 0 in `report`), then the
    `declared: ... users, ... groups; live: ...` line and
    `result: apply-problems=N drift=M mode=...`. Avatars are verified
@@ -65,9 +81,11 @@ Test-only (unset in production): `LLDAPDECL_HEALTH_TRIES` and
 
 ## Exit codes
 
-0 ok (drift tolerated in report mode) · 1 apply problems, failed prune or
-query check, a required variable missing · 2 usage errors (password or
-avatar source declared, unsafe name, bad `DRIFT_MODE`/`PRUNE`, declaration
+0 ok (drift tolerated in report mode) · 1 apply problems, failed prune, a
+query answered with errors or without what was asked for, a required variable
+missing · 2 usage errors (password or
+avatar source declared, unsafe name, a key no schema file declares, bad
+`DRIFT_MODE`/`PRUNE`, declaration
 not an array or unreadable, a schema file with an element that is not an
 object, a null attribute value next to another custom attribute) · 3 drift in
 fatal mode · 4 protocol failures (LLDAP unreachable, login impossible, the
@@ -86,9 +104,18 @@ before the apply and what is live but not declared.
 | Found | Entry |
 |---|---|
 | a declared schema attribute, group, user or membership that was not there | `create` (`user-attribute/N`, `group/N`, `user/ID`, `user/ID/group/G`) |
-| a declared field or attribute that differed | `update` (`user/ID/FIELD`, `.../attribute/N`) |
+| a declared field, attribute or flag that differed | `update` (`user/ID/FIELD`, `.../attribute/N`, `user-attribute/N/FLAG`) |
 | what `PRUNE=true` removed | `delete` |
 | live and not declared (the `DRIFT:` lines) | `foreign` |
+
+## Before the first run
+
+A declaration that the server carries out in full, that names all four flags of
+each attribute and the four standard fields of each user, ends with exit 0 as
+before. A run that was green with the shell program turns red (exit 1) where the
+server refuses a declared attribute or holds it with other flags, and (exit 3 in
+`fatal` mode) where a declared user has a standard field the declaration leaves
+out. A declaration with a key no schema file declares is refused (exit 2).
 
 With `--report` the exit codes are these, and the file is written with 0 and 3
 only (after 1 or 2 it is as it was):
@@ -102,9 +129,20 @@ only (after 1 or 2 it is as it was):
 
 ## Differences from the shell program
 
-Everything from `=== verify ===` on, the `=== apply` / `=== prune` /
-`PRUNE:` lines and the exit codes are byte-identical to the shell program,
+For a declaration that is carried out in full and names what the live directory
+holds, the `=== apply` / `=== prune` / `PRUNE:` lines, everything from
+`=== verify ===` on and the exit codes are byte-identical to the shell program,
 except where a pipeline stage dies (below). Known differences, all deliberate:
+
+- The whole live directory is read before the first write, and an answer with
+  errors stops the run there.
+- Unknown keys are refused; the shell sent them and the server ignored them.
+- A standard field the declaration does not name stays as it is; the shell wrote
+  `""` over it.
+- A missing declared attribute and a differing or undeclared flag are reported;
+  the shell's verify did not look.
+- Exactly the three built-in groups are exempt from the drift check, not every
+  group whose name starts with `lldap_`.
 
 - A pipeline stage that fails exits with the program's own codes, not with the
   status of the failed shell stage: an HTTP error on any query or prune

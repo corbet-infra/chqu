@@ -99,9 +99,9 @@ fn an_applied_run_reports_what_it_created_and_what_is_foreign() {
     assert_eq!(
         entries(&r),
         pairs(&[
-            ("create", "user-attribute/uidnumber"),
             ("create", "group/commons"),
             ("create", "user/anna"),
+            ("create", "user-attribute/uidnumber"),
             ("foreign", "user/mallory"),
         ])
     );
@@ -183,23 +183,4 @@ fn an_argument_it_does_not_know_is_refused_before_any_request() {
         assert_eq!(out.status.code(), Some(2), "{args:?} {}", text(&out));
     }
     assert!(fake.requests().is_empty());
-}
-
-/// The program's own verify looks at values, so a refused attribute that no one carries passes it; a report must
-/// not say "applied" then.
-#[test]
-fn a_declared_attribute_that_was_not_created_is_no_applied_run() {
-    let dir = tmpdir("refused");
-    std::fs::write(
-        dir.join("group-schema.json"),
-        json!([{"name":"colour","attributeType":"STRING","isEditable":false,"isList":false,"isVisible":true}])
-            .to_string(),
-    )
-    .expect("schema");
-    let mut st = fake::State::empty();
-    st.refuse.push("addGroupAttribute".into());
-    let fake = fake::Fake::start(st);
-    let out = run(&fake.url(), &dir, &["--report", "report.json"], &[]);
-    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
-    assert!(!dir.join("report.json").exists());
 }

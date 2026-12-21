@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::apply::{GROUP_STANDARD, USER_STANDARD};
+
 pub struct Declaration {
     pub users: Vec<Value>,
     pub groups: Vec<Value>,
@@ -132,6 +134,47 @@ pub fn load(dir: &Path) -> Result<Declaration, String> {
             }
         }
     }
+    // What the server would ignore is not carried out, so it is refused here.
+    for (file, key, objects) in [
+        ("users.json", "id", &decl.users),
+        ("groups.json", "name", &decl.groups),
+        ("user-schema.json", "name", &decl.user_schema),
+        ("group-schema.json", "name", &decl.group_schema),
+    ] {
+        if !objects.iter().all(|o| {
+            o.get(key)
+                .is_some_and(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        }) {
+            return Err(format!("{file}: every element is an object with a {key}"));
+        }
+    }
+    known_keys(
+        "users.json",
+        "id",
+        &decl.users,
+        USER_STANDARD,
+        &decl.user_attr_names(),
+    )?;
+    known_keys(
+        "groups.json",
+        "name",
+        &decl.groups,
+        GROUP_STANDARD,
+        &decl.group_attr_names(),
+    )?;
+    for u in &decl.users {
+        let listed = match u.get("groups") {
+            None | Some(Value::Null) => true,
+            Some(Value::Array(groups)) => groups.iter().all(Value::is_string),
+            Some(_) => false,
+        };
+        if !listed {
+            return Err(format!(
+                "users.json: the groups of user {} are not a list of group names",
+                display_name(u, "id")
+            ));
+        }
+    }
     // The split checked every name against ^[a-z0-9][a-z0-9._@-]*$ and named
     // the file it came from: users first (split is called for users, then groups).
     for (file, key, objects) in [
@@ -149,6 +192,30 @@ pub fn load(dir: &Path) -> Result<Declaration, String> {
         }
     }
     Ok(decl)
+}
+
+/// A key is a standard one or an attribute its schema file declares.
+fn known_keys(
+    file: &str,
+    key: &str,
+    objects: &[Value],
+    standard: &[&str],
+    attributes: &[String],
+) -> Result<(), String> {
+    for o in objects {
+        let unknown = o
+            .as_object()
+            .into_iter()
+            .flat_map(|o| o.keys())
+            .find(|k| !standard.contains(&k.as_str()) && !attributes.iter().any(|a| a == *k));
+        if let Some(unknown) = unknown {
+            return Err(format!(
+                "{file}: {} has the key {unknown}, which no schema file declares",
+                display_name(o, key)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What the shell's `jq -r '.[][$k]'` printed for a missing or non-string key:

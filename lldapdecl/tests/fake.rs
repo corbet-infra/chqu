@@ -322,6 +322,12 @@ impl Fake {
         format!("http://127.0.0.1:{}", self.addr.port())
     }
 
+    /// A copy of the live state, to start another fake from it.
+    #[allow(dead_code)]
+    pub fn state(&self) -> State {
+        self.state.lock().expect("lock").clone()
+    }
+
     pub fn state_json(&self) -> Value {
         self.state.lock().expect("lock").to_json()
     }
@@ -527,7 +533,8 @@ fn schema_rows(rows: &[SchemaAttr], with_hardcoded: bool) -> Value {
         rows.iter()
             .map(|a| {
                 if with_hardcoded {
-                    json!({"name": a.name, "isHardcoded": a.is_hardcoded})
+                    json!({"name": a.name, "isHardcoded": a.is_hardcoded, "attributeType": a.attribute_type,
+                           "isList": a.is_list, "isEditable": a.is_editable, "isVisible": a.is_visible})
                 } else {
                     json!({"name": a.name})
                 }

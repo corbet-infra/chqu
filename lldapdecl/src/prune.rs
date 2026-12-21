@@ -64,6 +64,12 @@ pub fn plan(
     ) else {
         return Err(RunError::Exit(1, "the LLDAP query failed".into()));
     };
+    if [&schema, &live]
+        .iter()
+        .any(|v| v.get("errors").is_some_and(|e| !e.is_null()))
+    {
+        return Err(RunError::Exit(1, "the LLDAP query failed".into()));
+    }
 
     let uattr = decl.user_attr_names();
     let gattr = decl.group_attr_names();

@@ -11,7 +11,17 @@ use crate::client::Client;
 use crate::declared::Declaration;
 use crate::{RunError, PROTOCOL_EXIT};
 
-pub const Q_VERIFY: &str = "{ users { id email displayName firstName lastName avatar groups { displayName } attributes { name value } } groups { displayName attributes { name value } } schema { userSchema { attributes { name isHardcoded } } groupSchema { attributes { name isHardcoded } } } }";
+pub const Q_VERIFY: &str = "{ users { id email displayName firstName lastName avatar groups { displayName } attributes { name value } } groups { displayName attributes { name value } } schema { userSchema { attributes { name attributeType isList isEditable isVisible isHardcoded } } groupSchema { attributes { name attributeType isList isEditable isVisible isHardcoded } } } }";
+
+/// The flags of an attribute a declaration names; LLDAP cannot change them on a live one.
+const FLAGS: [&str; 4] = ["attributeType", "isList", "isEditable", "isVisible"];
+
+/// The groups LLDAP ships with.
+const BUILT_IN: [&str; 3] = [
+    "lldap_admin",
+    "lldap_password_manager",
+    "lldap_strict_readonly",
+];
 
 /// The live values of one attribute, sorted, `None` when the object has none
 /// (the shell's `attr`: `[.attributes[]? | select(.name == $n) | .value |
@@ -69,7 +79,6 @@ fn jvalue(v: Option<&Value>) -> String {
 #[derive(Default)]
 pub struct Findings {
     lines: BTreeMap<String, Drift>,
-    missing_attributes: Vec<Drift>,
     users: usize,
     groups: usize,
 }
@@ -91,11 +100,7 @@ impl Findings {
 
     /// What is declared and not live as declared.
     pub fn to_apply(&self) -> Vec<Drift> {
-        self.missing_attributes
-            .iter()
-            .chain(self.starting("APPLY:").map(|(_, d)| d))
-            .cloned()
-            .collect()
+        self.starting("APPLY:").map(|(_, d)| d.clone()).collect()
     }
 }
 
@@ -104,12 +109,10 @@ pub struct Outcome {
     pub drift: usize,
     /// What is live and not declared.
     pub foreign: Vec<Drift>,
-    /// Declared schema attributes the live schema still lacks. The shell's verify did not look for them, so they
-    /// are not counted in `apply_problems`; a report must not call such a run applied.
-    pub missing_attributes: Vec<Drift>,
 }
 
-/// Fetch the live directory and compare the declaration with it.
+/// Fetch the live directory and compare the declaration with it. An answer that lacks anything the comparison or an
+/// update is built from is a failed read.
 pub fn compare(
     client: &Client,
     decl: &Declaration,
@@ -126,6 +129,9 @@ pub fn compare(
     ) else {
         return Err(RunError::Exit(1, "the LLDAP query failed".into()));
     };
+    if live.get("errors").is_some_and(|e| !e.is_null()) || !read_whole(users, groups, schema) {
+        return Err(RunError::Exit(1, "the LLDAP query failed".into()));
+    }
 
     let uattr = decl.user_attr_names();
     let gattr = decl.group_attr_names();
@@ -194,6 +200,13 @@ pub fn compare(
                     Action::Update,
                 );
             }
+            let live_value = l.get(f).and_then(Value::as_str);
+            if declared.is_none_or(Value::is_null) && live_value.is_some_and(|v| !v.is_empty()) {
+                findings.foreign(
+                    format!("DRIFT: user {id} has {f} in LLDAP but it is not declared"),
+                    format!("user/{id}/{f}"),
+                );
+            }
         }
         if let Some(groups_arr) = u.get("groups").and_then(Value::as_array) {
             let live_groups: Vec<String> = l
@@ -256,7 +269,7 @@ pub fn compare(
         let Some(display) = l.get("displayName").and_then(Value::as_str) else {
             continue;
         };
-        if display.starts_with("lldap_") {
+        if BUILT_IN.contains(&display) {
             continue;
         }
         if !dg_by_name.contains_key(display) {
@@ -322,9 +335,9 @@ pub fn compare(
             }
         }
     }
-    for (section, declared_names, label) in [
-        ("userSchema", &uattr, "user"),
-        ("groupSchema", &gattr, "group"),
+    for (section, declared_attributes, declared_names, label) in [
+        ("userSchema", &decl.user_schema, &uattr, "user"),
+        ("groupSchema", &decl.group_schema, &gattr, "group"),
     ] {
         let attrs = schema
             .get(section)
@@ -332,14 +345,37 @@ pub fn compare(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        for n in declared_names.iter() {
-            if !attrs
+        for declared in declared_attributes {
+            let n = jvalue(declared.get("name"));
+            let Some(live) = attrs
                 .iter()
-                .any(|a| a.get("name").and_then(Value::as_str) == Some(n.as_str()))
-            {
-                findings
-                    .missing_attributes
-                    .push(Drift::new(format!("{label}-attribute/{n}"), Action::Create));
+                .find(|a| a.get("name").and_then(Value::as_str) == Some(n.as_str()))
+            else {
+                findings.apply(
+                    format!("APPLY: {label} attribute {n} is declared but missing"),
+                    format!("{label}-attribute/{n}"),
+                    Action::Create,
+                );
+                continue;
+            };
+            for flag in FLAGS {
+                match declared.get(flag).filter(|v| !v.is_null()) {
+                    Some(v) if crate::apply::tostring(v) != jvalue(live.get(flag)) => findings
+                        .apply(
+                            format!(
+                                "APPLY: {label} attribute {n} has another {flag} than declared (LLDAP cannot change it)"
+                            ),
+                            format!("{label}-attribute/{n}/{flag}"),
+                            Action::Update,
+                        ),
+                    Some(_) => {}
+                    None => findings.foreign(
+                        format!(
+                            "DRIFT: {label} attribute {n} has {flag} in LLDAP but it is not declared"
+                        ),
+                        format!("{label}-attribute/{n}/{flag}"),
+                    ),
+                }
             }
         }
         for a in &attrs {
@@ -365,6 +401,39 @@ pub fn compare(
     findings.users = users.len();
     findings.groups = groups.len();
     Ok(findings)
+}
+
+/// Whether every row holds what was asked for.
+fn read_whole(users: &[Value], groups: &[Value], schema: &Value) -> bool {
+    let has = |o: &Value, keys: &[&str]| keys.iter().all(|k| o.get(k).is_some());
+    let text = |o: &Value, k: &str| o.get(k).is_some_and(Value::is_string);
+    let list = |o: &Value, k: &str| o.get(k).is_some_and(Value::is_array);
+    users.iter().all(|u| {
+        text(u, "id")
+            && has(
+                u,
+                &["email", "displayName", "firstName", "lastName", "avatar"],
+            )
+            && list(u, "groups")
+            && list(u, "attributes")
+    }) && groups
+        .iter()
+        .all(|g| text(g, "displayName") && list(g, "attributes"))
+        && ["userSchema", "groupSchema"].iter().all(|section| {
+            schema
+                .get(section)
+                .and_then(|s| s.get("attributes"))
+                .and_then(Value::as_array)
+                .is_some_and(|attrs| {
+                    attrs.iter().all(|a| {
+                        text(a, "name")
+                            && text(a, "attributeType")
+                            && ["isList", "isEditable", "isVisible", "isHardcoded"]
+                                .iter()
+                                .all(|k| a.get(k).is_some_and(Value::is_boolean))
+                    })
+                })
+        })
 }
 
 /// Run the verify: fetch the live directory, print the findings and the two
@@ -398,7 +467,6 @@ pub fn verify(
         apply_problems,
         drift: foreign.len(),
         foreign,
-        missing_attributes: findings.missing_attributes,
     })
 }
 

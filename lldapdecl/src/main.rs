@@ -179,11 +179,9 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     // update can carry each one over as its avatar_file.
     let avatars_before = read_avatars(&client, &decl)?;
 
-    // For the report: what the apply is about to create or change.
-    let mut drift = match &cfg.report {
-        Some(_) => verify::compare(&client, &decl, &avatars_before)?.to_apply(),
-        None => Vec::new(),
-    };
+    // Everything is read before anything is written: what cannot be read stops the run here. The findings are
+    // what the apply is about to create or change (the report names them).
+    let mut drift = verify::compare(&client, &decl, &avatars_before)?.to_apply();
 
     // 3. the additive apply
     println!("=== apply (additive: DO_CLEANUP=false) ===");
@@ -210,15 +208,6 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     let fatal = outcome.drift > 0 && cfg.drift_mode == "fatal";
     let mut code = 0;
     if let Some(path) = &cfg.report {
-        if let Some(lacking) = outcome.missing_attributes.first() {
-            return Err(RunError::Exit(
-                1,
-                format!(
-                    "lldapdecl: {} is declared and was not created: no report",
-                    lacking.object
-                ),
-            ));
-        }
         drift.extend(outcome.foreign);
         code = report::write(path, &cfg.url, drift)?;
     }

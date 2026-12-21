@@ -17,7 +17,10 @@
   "user_schema": [
     {
       "name": "mailbox",
-      "attributeType": "STRING"
+      "attributeType": "STRING",
+      "isList": false,
+      "isEditable": false,
+      "isVisible": true
     }
   ],
   "group_schema": []

@@ -43,7 +43,7 @@ const M_ADD_USER_TO_GROUP: &str =
 
 /// The fields the upstream script treats as standard on a user object; every
 /// other key is a custom attribute.
-const USER_STANDARD: &[&str] = &[
+pub const USER_STANDARD: &[&str] = &[
     "id",
     "email",
     "password",
@@ -58,7 +58,7 @@ const USER_STANDARD: &[&str] = &[
     "weserv_avatar",
 ];
 /// On a group object only `name` is standard.
-const GROUP_STANDARD: &[&str] = &["name"];
+pub const GROUP_STANDARD: &[&str] = &["name"];
 
 /// Exit `PROTOCOL_EXIT` on any transport or GraphQL-level failure of the apply
 /// queries, the way the shell died when a `curl -f` or a `jq` in a pipeline
@@ -72,6 +72,17 @@ fn gql(client: &Client, query: &str, op: &str, vars: Value) -> Result<Value, Run
         .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))
 }
 
+/// A read the apply decides from: an answer with errors or without data is not
+/// an empty one, the run stops.
+fn query(client: &Client, query: &str, op: &str, vars: Value) -> Result<Value, RunError> {
+    let v = gql(client, query, op, vars)?;
+    if v.get("errors").is_some_and(|e| !e.is_null()) || !v.get("data").is_some_and(Value::is_object)
+    {
+        return Err(RunError::Exit(1, format!("the LLDAP query {op} failed")));
+    }
+    Ok(v)
+}
+
 fn data_array<'a>(v: &'a Value, field: &str) -> Vec<&'a Value> {
     v.get("data")
         .and_then(|d| d.get(field))
@@ -81,7 +92,7 @@ fn data_array<'a>(v: &'a Value, field: &str) -> Vec<&'a Value> {
 }
 
 fn get_group_list(client: &Client) -> Result<Vec<(i64, String)>, RunError> {
-    let v = gql(client, Q_GET_GROUP_LIST, "GetGroupList", json!({}))?;
+    let v = query(client, Q_GET_GROUP_LIST, "GetGroupList", json!({}))?;
     Ok(data_array(&v, "groups")
         .into_iter()
         .filter_map(|g| {
@@ -100,7 +111,7 @@ fn group_id(groups: &[(i64, String)], name: &str) -> Option<i64> {
 fn user_exists(client: &Client, id: &str) -> Result<bool, RunError> {
     // The upstream asked the server afresh (ListUsersQuery) before every
     // user, so a user created by an earlier config file is seen. Mirror that.
-    let v = gql(
+    let v = query(
         client,
         Q_LIST_USERS,
         "ListUsersQuery",
@@ -213,7 +224,7 @@ fn create_schema_property(client: &Client, is_user: bool, attr: &Value) -> Resul
         )
     };
     let name = raw_field(attr, "name");
-    let v = gql(client, list_query, op_list, json!({}))?;
+    let v = query(client, list_query, op_list, json!({}))?;
     let schema_key = if is_user { "userSchema" } else { "groupSchema" };
     let attrs = v
         .get("data")
@@ -322,8 +333,9 @@ pub fn apply(
         let id = raw_field(u, "id");
         let exists = user_exists(client, &id)?;
         let avatar = avatars.get(&id).map(|b| b.as_slice());
-        let user_vars = user_mutation_vars(u, avatar);
+        let mut user_vars = user_mutation_vars(u, avatar);
         if exists {
+            keep_undeclared(u, &mut user_vars);
             let _ = gql(
                 client,
                 M_UPDATE_USER,
@@ -388,6 +400,18 @@ pub fn apply(
         }
     }
     Ok(())
+}
+
+/// An update leaves what it does not name, so a field the declaration does not
+/// name is left out of it and the live value stays.
+fn keep_undeclared(u: &Value, vars: &mut Value) {
+    if let Some(vars) = vars.as_object_mut() {
+        for field in ["email", "displayName", "firstName", "lastName"] {
+            if u.get(field).is_none_or(Value::is_null) {
+                vars.remove(field);
+            }
+        }
+    }
 }
 
 /// The variables of a create/update user mutation, through jo's `-s` rule:

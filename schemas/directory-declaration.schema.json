@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The wanted directory (LLDAP)",
-  "description": "Four files in DECLARED_DIR, each a JSON array; here joined in one object with the file stem as key (user-schema.json = user_schema).",
+  "description": "Four files in DECLARED_DIR, each a JSON array; here joined in one object with the file stem as key (user-schema.json = user_schema). lldapdecl also refuses a user or group key that no schema file declares, which a JSON Schema cannot say.",
   "type": "object",
   "properties": {
     "users": {
@@ -11,7 +11,7 @@
         "properties": {
           "id": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^[a-z0-9][a-z0-9._@-]*$"
           },
           "groups": {
             "type": "array",
@@ -35,6 +35,26 @@
               "required": [
                 "password_file"
               ]
+            },
+            {
+              "required": [
+                "avatar_file"
+              ]
+            },
+            {
+              "required": [
+                "avatar_url"
+              ]
+            },
+            {
+              "required": [
+                "gravatar_avatar"
+              ]
+            },
+            {
+              "required": [
+                "weserv_avatar"
+              ]
             }
           ]
         }
@@ -47,7 +67,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^[a-z0-9][a-z0-9._@-]*$"
           }
         },
         "required": [

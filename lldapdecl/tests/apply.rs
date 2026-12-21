@@ -1012,7 +1012,10 @@ fn a_null_attribute_next_to_another_dies_after_the_user_exists_as_in_the_shell()
 #[test]
 fn a_null_group_attribute_next_to_another_dies_the_same_way() {
     let dir = tmpdir("null-gattr");
-    let (u, _, us, gs) = synthetic();
+    let (u, _, us, mut gs) = synthetic();
+    let mut other = gs[0].clone();
+    other["name"] = json!("other");
+    gs.as_array_mut().unwrap().push(other);
     let g = json!([{"name":"grp","gidnumber":null,"other":"v"}]);
     write_decl(&dir, u, g, us, gs);
     let fake = fake::Fake::start(fake::State::empty());
@@ -1101,11 +1104,13 @@ fn a_failed_verify_read_never_reports_a_result() {
             stdout(&out),
             stderr(&out)
         );
+        // the read comes before the apply: nothing is written
         assert!(
-            stdout(&out).contains("=== verify ==="),
+            !stdout(&out).contains("=== apply"),
             "{tag}: {}",
             stdout(&out)
         );
+        assert!(mutation_texts(&fake).is_empty(), "{tag}");
         assert!(!stdout(&out).contains("result:"), "{tag}: {}", stdout(&out));
     }
 }
@@ -1158,11 +1163,17 @@ fn a_failed_prune_stage_stops_the_prune_with_the_old_codes() {
         st
     };
     for (tag, http, errors, code, needle) in [
-        ("schemahttp", Some("{ schema { userSchema"), None, 4, ""),
+        (
+            "schemahttp",
+            Some("{ schema { userSchema { attributes { name isHardcoded"),
+            None,
+            4,
+            "",
+        ),
         (
             "schemaerrors",
             None,
-            Some("{ schema { userSchema"),
+            Some("{ schema { userSchema { attributes { name isHardcoded"),
             1,
             "the LLDAP schema query failed",
         ),

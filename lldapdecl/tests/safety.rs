@@ -1,0 +1,205 @@
+//! These runs decide who can sign in: what was not read stops the run before any write, what the declaration does
+//! not name stays as it is and is reported, and a declaration that was not carried out is never a success.
+
+#[path = "fake.rs"]
+mod fake;
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{json, Value};
+
+fn declaration() -> [Value; 4] {
+    [
+        json!([{"id":"anna","email":"anna@example.org","displayName":"Anna Example","groups":["commons"]}]),
+        json!([{"name":"commons"}]),
+        json!([{"name":"uidnumber","attributeType":"INTEGER","isEditable":false,"isList":false,"isVisible":true}]),
+        json!([]),
+    ]
+}
+
+fn tmpdir(tag: &str, [users, groups, user_schema, group_schema]: &[Value; 4]) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lldapdecl-safety-{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).expect("tmpdir");
+    std::fs::write(d.join("ca.crt"), b"").expect("ca file");
+    for (name, v) in [
+        ("users.json", users),
+        ("groups.json", groups),
+        ("user-schema.json", user_schema),
+        ("group-schema.json", group_schema),
+    ] {
+        std::fs::write(d.join(name), v.to_string()).expect(name);
+    }
+    d
+}
+
+fn run(fake: &fake::Fake, dir: &Path, env: &[(&str, &str)]) -> Output {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
+    cmd.env("LLDAP_URL", fake.url())
+        .env("LLDAP_CA_FILE", dir.join("ca.crt"))
+        .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DECLARED_DIR", dir)
+        .env("LLDAPDECL_HEALTH_TRIES", "2")
+        .env("LLDAPDECL_HEALTH_DELAY_MS", "10");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.output().expect("run lldapdecl")
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+/// A directory that holds what `declaration` declares.
+fn applied() -> fake::State {
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &tmpdir("seed", &declaration()), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    fake.state()
+}
+
+#[test]
+fn a_declared_attribute_that_was_refused_fails_the_run_and_is_named() {
+    // no object carries it: the values alone would look right
+    let mut declared = declaration();
+    declared[3] = json!([{"name":"colour","attributeType":"STRING","isEditable":false,"isList":false,"isVisible":true}]);
+    let dir = tmpdir("refused", &declared);
+    let mut st = fake::State::empty();
+    st.refuse.push("addGroupAttribute".into());
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("APPLY: group attribute colour is declared but missing"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn a_name_the_declaration_leaves_out_stays_and_is_reported() {
+    let mut st = applied();
+    let anna = st.users.get_mut("anna").unwrap();
+    anna.first_name = "Anna".into();
+    anna.last_name = "Real".into();
+    let fake = fake::Fake::start(st);
+    let dir = tmpdir("names", &declaration());
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    for field in ["firstName", "lastName"] {
+        assert!(
+            text(&out).contains(&format!(
+                "DRIFT: user anna has {field} in LLDAP but it is not declared"
+            )),
+            "{}",
+            text(&out)
+        );
+    }
+    let after = fake.state_json();
+    assert_eq!(after["users"]["anna"]["firstName"], "Anna");
+    assert_eq!(after["users"]["anna"]["lastName"], "Real");
+    for r in fake.requests() {
+        let user = &r.body["variables"]["user"];
+        assert!(
+            user.get("firstName").is_none() && user.get("lastName").is_none(),
+            "{user}"
+        );
+    }
+}
+
+#[test]
+fn a_flag_that_differs_fails_and_one_that_is_not_declared_is_reported() {
+    let mut st = applied();
+    st.user_schema[0].is_editable = true;
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &tmpdir("flag", &declaration()), &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("APPLY: user attribute uidnumber has another isEditable than declared"),
+        "{}",
+        text(&out)
+    );
+
+    let mut declared = declaration();
+    declared[2][0].as_object_mut().unwrap().remove("isEditable");
+    let out = run(&fake, &tmpdir("unnamed-flag", &declared), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(
+        text(&out).contains(
+            "DRIFT: user attribute uidnumber has isEditable in LLDAP but it is not declared"
+        ),
+        "{}",
+        text(&out)
+    );
+    assert!(fake.state().user_schema[0].is_editable);
+}
+
+#[test]
+fn what_the_server_would_ignore_is_refused_before_any_request() {
+    let fake = fake::Fake::start(fake::State::empty());
+    let change = |file: usize, key: &str, value: Value| {
+        let mut declared = declaration();
+        declared[file][0][key] = value;
+        declared
+    };
+    for (tag, declared) in [
+        ("user-key", change(0, "uidnumbr", json!(1000))),
+        ("group-key", change(1, "gidnumbr", json!(100))),
+        ("groups-text", change(0, "groups", json!("commons"))),
+        ("no-id", change(0, "id", json!(null))),
+        ("number-name", change(1, "name", json!(7))),
+    ] {
+        let out = run(&fake, &tmpdir(tag, &declared), &[]);
+        assert_eq!(out.status.code(), Some(2), "{tag}: {}", text(&out));
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn only_the_three_built_in_groups_are_exempt() {
+    let mut st = applied();
+    let id = st.next_group_id;
+    st.groups.insert(
+        "lldap_backdoor".into(),
+        fake::GroupRow {
+            id,
+            attributes: Default::default(),
+        },
+    );
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &tmpdir("builtin", &declaration()), &[]);
+    assert!(
+        text(&out).contains("DRIFT: group lldap_backdoor exists in LLDAP but is not declared"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn an_answer_with_errors_stops_the_run_before_any_write() {
+    for (tag, query) in [
+        (
+            "compare",
+            "users { id email displayName firstName lastName avatar groups",
+        ),
+        ("apply", "query GetUserAttributesSchema"),
+    ] {
+        let mut st = fake::State::empty();
+        st.fail_query_errors.push(query.into());
+        let fake = fake::Fake::start(st);
+        let out = run(&fake, &tmpdir(tag, &declaration()), &[]);
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+        assert!(
+            fake.requests()
+                .iter()
+                .all(|r| !r.body["query"].to_string().contains("mutation")),
+            "{tag}"
+        );
+    }
+}
