@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.23"
-driftreport = { git = "https://git.corbet.ch/corbet-infra/chqp.git", rev = "add69382c61dbd6cb45c03a89573162b562b00c3", version = "0.1.0" }
+driftreport = { git = "https://git.corbet.ch/corbet-infra/chqp.git", rev = "20f82f81c9d89a0d0d826732d473101d18006dd9", version = "0.1.0" }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider"] }
