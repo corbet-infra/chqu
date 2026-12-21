@@ -55,7 +55,8 @@ lines and the run ends with
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the API key first, then the URL and the directory). No default
-names a deployment. No argument is taken. Nothing is written locally.
+names a deployment. The only argument is `--report FILE` (any other exits 2);
+without it nothing is written locally.
 Claim values are never printed — only the user name.
 
 Test-only (unset in production): `POCKETDECL_HEALTH_TRIES`,
@@ -70,6 +71,31 @@ a required variable missing · 2 usage errors (bad declaration, unknown
 client key, bad `DRIFT_MODE`/`DRY_RUN`) · 3 drift in fatal mode ·
 4 protocol failures (Pocket ID unreachable, reading the live state
 failed, the CA file unreadable).
+
+## The drift report
+
+`pocketdecl --report FILE` also writes what the run found as a drift report
+(the library `driftreport` of `corbet-infra/chqp`, schema `drift-report` there).
+`compared` is the server's address without a user or a query; no entry carries a
+value. `applied` is false with `DRY_RUN=1`, else true and the entries are what differed
+before the apply.
+
+| Found | Entry |
+|---|---|
+| a declared client or claim that is not there | `create` (`client/ID`, `user/NAME/claim/KEY`) |
+| a field, the allowed groups or a claim value that differs | `update` (`client/ID/FIELD`) |
+| a client declared absent | `delete` |
+| live and not declared (the `DRIFT:` lines) | `foreign` |
+
+With `--report` the exit codes are these, and the file is written with 0 and 3
+only (after 1 or 2 it is as it was):
+
+| Code | Meaning |
+|---|---|
+| 0 | nothing differs, or applied; drift may remain (`DRIFT_MODE=report`) |
+| 3 | a dry run with any entry (without `--report` it exits 0); applied, and drift in `DRIFT_MODE=fatal` |
+| 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
+| 2 | bad input |
 
 ## Differences from the shell program
 

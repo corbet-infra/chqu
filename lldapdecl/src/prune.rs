@@ -8,6 +8,7 @@
 //! The mutation texts are interpolated exactly as the shell's jq built them,
 //! and each action is printed as `PRUNE: <what>` after it succeeded.
 
+use driftreport::{Action, Drift};
 use serde_json::Value;
 
 use crate::client::{mutation_ok, Client};
@@ -33,9 +34,12 @@ fn gone(declared: &Value, attr: &str) -> bool {
 }
 
 /// All prune actions, in the shell jq program's order (user schema, group
-/// schema, user values, group values), each `(mutation text, what)`.
+/// schema, user values, group values), each `(mutation text, what, object)`.
 /// The live attribute lists come from two queries, as in the shell.
-pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>, RunError> {
+pub fn plan(
+    client: &Client,
+    decl: &Declaration,
+) -> Result<Vec<(String, String, String)>, RunError> {
     let schema = client
         .gql_query(Q_SCHEMA)
         .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
@@ -65,7 +69,7 @@ pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>
     let gattr = decl.group_attr_names();
     let du_by_id = decl.users_by_id();
     let dg_by_name = decl.groups_by_name();
-    let mut actions: Vec<(String, String)> = Vec::new();
+    let mut actions: Vec<(String, String, String)> = Vec::new();
 
     let schema_attrs = |section: &Value| -> Vec<(String, bool)> {
         section
@@ -91,6 +95,7 @@ pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>
             actions.push((
                 format!("mutation {{ deleteUserAttribute(name: \"{name}\") {{ ok }} }}"),
                 format!("user attribute {name} is not declared: deleted from the schema"),
+                format!("user-attribute/{name}"),
             ));
         }
     }
@@ -99,6 +104,7 @@ pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>
             actions.push((
                 format!("mutation {{ deleteGroupAttribute(name: \"{name}\") {{ ok }} }}"),
                 format!("group attribute {name} is not declared: deleted from the schema"),
+                format!("group-attribute/{name}"),
             ));
         }
     }
@@ -118,6 +124,7 @@ pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>
                     actions.push((
                         format!("mutation {{ updateUser(user: {{id: \"{id}\", removeAttributes: [\"{n}\"]}}) {{ ok }} }}"),
                         format!("user {id} no longer declares {n}: value removed"),
+format!("user/{id}/attribute/{n}"),
                     ));
                 }
             }
@@ -140,6 +147,7 @@ pub fn plan(client: &Client, decl: &Declaration) -> Result<Vec<(String, String)>
                     actions.push((
                         format!("mutation {{ updateGroup(group: {{id: {gid}, removeAttributes: [\"{n}\"]}}) {{ ok }} }}"),
                         format!("group {display} no longer declares {n}: value removed"),
+format!("group/{display}/attribute/{n}"),
                     ));
                 }
             }
@@ -173,9 +181,11 @@ fn jq_number(v: &Value) -> String {
 /// Run the prune: print the header (the caller prints it), execute each
 /// action in order, print `PRUNE: <what>` per success. A refused (unsafe)
 /// name or a failed mutation is exit 1, exactly as the shell.
-pub fn prune(client: &Client, decl: &Declaration) -> Result<(), RunError> {
+/// Answers what was removed, for the report.
+pub fn prune(client: &Client, decl: &Declaration) -> Result<Vec<Drift>, RunError> {
     let actions = plan(client, decl)?;
-    for (mutation, what) in &actions {
+    let mut removed = Vec::with_capacity(actions.len());
+    for (mutation, what, object) in &actions {
         // The only free text in a mutation is a name between double quotes;
         // the shell checked every quoted string in the text.
         for name in quoted_names(mutation) {
@@ -196,11 +206,12 @@ pub fn prune(client: &Client, decl: &Declaration) -> Result<(), RunError> {
             ));
         }
         println!("PRUNE: {what}");
+        removed.push(Drift::new(object.as_str(), Action::Delete));
     }
     if actions.is_empty() {
         println!("nothing to prune");
     }
-    Ok(())
+    Ok(removed)
 }
 
 /// `jq -c '.errors // .'` of the answer, keys in the order the server sent.

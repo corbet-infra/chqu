@@ -55,7 +55,8 @@ sets it through the LLDAP reset flow.
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the password first, then the URL, the CA file and the directory).
-No default names a deployment. No argument is taken. Nothing is written locally. All payloads go through the
+No default names a deployment. The only argument is `--report FILE` (any other
+exits 2); without it nothing is written locally. All payloads go through the
 request body as JSON, never through a command line, so a live directory with
 large avatars has no size limit here.
 
@@ -73,6 +74,31 @@ fatal mode · 4 protocol failures (LLDAP unreachable, login impossible, the
 CA file unreadable, a query or a prune mutation answered with an HTTP error, the
 avatar query answered without a list of users) — the codes the shell surfaced only through a died
 curl/jq pipeline.
+
+## The drift report
+
+`lldapdecl --report FILE` also writes what the run found as a drift report
+(the library `driftreport` of `corbet-infra/chqp`, schema `drift-report` there).
+`compared` is the server's address without a user or a query; no entry carries a
+value. `applied` is true: the tool has no dry run, and the entries are what differed
+before the apply and what is live but not declared.
+
+| Found | Entry |
+|---|---|
+| a declared schema attribute, group, user or membership that was not there | `create` (`user-attribute/N`, `group/N`, `user/ID`, `user/ID/group/G`) |
+| a declared field or attribute that differed | `update` (`user/ID/FIELD`, `.../attribute/N`) |
+| what `PRUNE=true` removed | `delete` |
+| live and not declared (the `DRIFT:` lines) | `foreign` |
+
+With `--report` the exit codes are these, and the file is written with 0 and 3
+only (after 1 or 2 it is as it was):
+
+| Code | Meaning |
+|---|---|
+| 0 | applied; drift may remain (`DRIFT_MODE=report`) |
+| 3 | applied, and drift in `DRIFT_MODE=fatal` |
+| 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
+| 2 | bad input |
 
 ## Differences from the shell program
 

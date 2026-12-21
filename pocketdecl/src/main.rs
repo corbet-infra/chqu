@@ -25,13 +25,18 @@
 //! drift in fatal mode · 4 protocol failures (Pocket ID unreachable, a
 //! read failed; an `CA_FILE` that cannot be read).
 //!
-//! No local state is written. The API key is held only in memory and sent
+//! `--report FILE` (the only argument) also writes what the run found as a drift report; see `report.rs`. With it
+//! the exit codes are 0 equal or applied, 3 differs and not applied (a dry run; drift in fatal mode), 1 failed
+//! (also where it is 4 without), 2 bad input, and a report is written with 0 and 3 only.
+//!
+//! Without `--report` no local state is written. The API key is held only in memory and sent
 //! only in the `X-API-KEY` header; claim values are never printed.
 
 mod claims;
 mod client;
 mod declared;
 mod plan;
+mod report;
 mod state;
 mod verify;
 
@@ -60,6 +65,7 @@ struct Config {
     ca_file: String,
     drift_mode: String, // "report" | "fatal"
     dry_run: bool,
+    report: Option<PathBuf>,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -80,8 +86,33 @@ fn required(key: &str) -> Result<String, RunError> {
     }
 }
 
+/// The arguments: nothing, or `--report FILE`.
+fn report_file() -> Result<Option<PathBuf>, RunError> {
+    let usage = || RunError::Exit(2, "usage: pocketdecl [--report FILE]".to_owned());
+    let mut args = std::env::args_os().skip(1);
+    let Some(first) = args.next() else {
+        return Ok(None);
+    };
+    match (first.to_str(), args.next(), args.next()) {
+        (Some("--report"), Some(file), None) if !file.is_empty() => Ok(Some(PathBuf::from(file))),
+        _ => Err(usage()),
+    }
+}
+
 fn main() -> ExitCode {
-    match run() {
+    let result = report_file().and_then(|report| {
+        let reporting = report.is_some();
+        run(report).map_err(|RunError::Exit(code, msg)| {
+            // a run with a report has one code for "failed"
+            let code = if reporting && code == PROTOCOL_EXIT {
+                1
+            } else {
+                code
+            };
+            RunError::Exit(code, msg)
+        })
+    });
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(RunError::Exit(code, msg)) => {
             eprintln!("{msg}");
@@ -90,7 +121,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<u8, RunError> {
+fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     // Required variables first, in this order, before touching files or
     // the network (exit 1); then DRIFT_MODE / DRY_RUN (exit 2).
     let api_key = required("POCKET_ID_API_KEY")?;
@@ -116,6 +147,7 @@ fn run() -> Result<u8, RunError> {
         ca_file: env_or("CA_FILE", ""),
         drift_mode,
         dry_run,
+        report: report_path,
     };
 
     // 1. the declaration, checked before any server contact (exit 2)
@@ -157,6 +189,8 @@ fn run() -> Result<u8, RunError> {
     let guard_before = plan::guard_snapshot(&decl, &live);
     let client_plan = plan::plan_clients(&decl, &live);
     let claim_plan = claims::plan_claims(&declc, &live);
+    // For the report: what the plans are about to write.
+    let mut drift_entries = report::planned(&client_plan, &claim_plan, &declc.claim, &live);
 
     // 4. apply
     if cfg.dry_run {
@@ -320,7 +354,14 @@ fn run() -> Result<u8, RunError> {
             "result: dry run, {planned} write operation(s) planned, apply-problems={n_problems}"
         );
         let _ = n_writes;
-        return Ok(if n_problems > 0 { 1 } else { 0 });
+        if n_problems > 0 {
+            return Ok(1);
+        }
+        let Some(path) = &cfg.report else {
+            return Ok(0);
+        };
+        drift_entries.extend(verify::foreign(&decl, &declc, &live));
+        return report::write(path, &cfg.url, false, drift_entries);
     }
 
     // 5. verify
@@ -352,10 +393,13 @@ fn run() -> Result<u8, RunError> {
     if n_apply > 0 {
         return Ok(1);
     }
-    if !drift.is_empty() && cfg.drift_mode == "fatal" {
-        return Ok(3);
+    let fatal = !drift.is_empty() && cfg.drift_mode == "fatal";
+    let mut code = 0;
+    if let Some(path) = &cfg.report {
+        drift_entries.extend(verify::foreign(&decl, &declc, &live2));
+        code = report::write(path, &cfg.url, true, drift_entries)?;
     }
-    Ok(0)
+    Ok(if fatal { 3 } else { code })
 }
 
 fn fetch(client: &client::Client, decl: &declared::Declaration) -> Result<LiveState, RunError> {

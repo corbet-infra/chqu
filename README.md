@@ -34,5 +34,11 @@ of the crates run the programs on them.
 A schema does not say everything a program checks: `lldapdecl` also refuses avatar
 sources and names that do not match `^[a-z0-9][a-z0-9._@-]*$`.
 
+## The drift report
+
+Both programs take `--report FILE` and then write what they found as a drift
+report, the shape the reconcilers of the family share (library `driftreport` of
+`corbet-infra/chqp`); each crate's README says which entries and exit codes.
+
 Licence files are the owner's and are added by him; a new crate says
 `publish = false` and carries no licence text.

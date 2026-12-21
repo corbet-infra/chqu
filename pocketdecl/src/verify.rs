@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use driftreport::{Action, Drift};
 use serde_json::Value;
 
 use crate::claims::{plan_claims, ClaimOp};
@@ -67,7 +68,24 @@ pub fn verify_findings(
 /// The sorted-unique DRIFT lines, exactly as the shell's drift jq emitted
 /// them (collected, deduped and sorted).
 pub fn drift_lines(decl: &Declaration, declc: &ClaimsDeclaration, live: &LiveState) -> Vec<String> {
-    let mut out: BTreeSet<String> = BTreeSet::new();
+    undeclared(decl, declc, live).into_keys().collect()
+}
+
+/// The same findings as entries of the report, in the order of their lines.
+pub fn foreign(decl: &Declaration, declc: &ClaimsDeclaration, live: &LiveState) -> Vec<Drift> {
+    undeclared(decl, declc, live)
+        .into_values()
+        .map(|object| Drift::new(object, Action::Foreign))
+        .collect()
+}
+
+/// What is live and not declared: each line the program prints, with the object it names.
+fn undeclared(
+    decl: &Declaration,
+    declc: &ClaimsDeclaration,
+    live: &LiveState,
+) -> BTreeMap<String, String> {
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
     let declared: BTreeSet<String> = decl
         .clients
         .iter()
@@ -83,18 +101,22 @@ pub fn drift_lines(decl: &Declaration, declc: &ClaimsDeclaration, live: &LiveSta
         if declared.contains(&id) || absent.contains(&id) {
             continue;
         }
-        out.insert(format!(
-            "DRIFT: client {} ({id}) exists in Pocket ID but is not declared",
-            interp(c.get("name"))
-        ));
+        out.insert(
+            format!(
+                "DRIFT: client {} ({id}) exists in Pocket ID but is not declared",
+                interp(c.get("name"))
+            ),
+            format!("client/{id}"),
+        );
     }
     for g in &live.groups {
         let ldap = g.get("ldapId").and_then(Value::as_str).unwrap_or("");
         if ldap.is_empty() {
-            out.insert(format!(
-                "DRIFT: group {} is local to Pocket ID (no LDAP origin): groups belong in LLDAP",
-                interp(g.get("name"))
-            ));
+            let name = interp(g.get("name"));
+            out.insert(
+                format!("DRIFT: group {name} is local to Pocket ID (no LDAP origin): groups belong in LLDAP"),
+                format!("group/{name}"),
+            );
         }
     }
     let local_users: BTreeSet<String> = decl
@@ -108,9 +130,10 @@ pub fn drift_lines(decl: &Declaration, declc: &ClaimsDeclaration, live: &LiveSta
         let first = u.get("firstName").and_then(Value::as_str).unwrap_or("");
         let static_api = first == "Static API User" && username.starts_with("static-api-user-");
         if ldap.is_empty() && !local_users.contains(&username) && !static_api {
-            out.insert(format!(
-                "DRIFT: user {username} is local to Pocket ID (no LDAP origin) and not in localUsers"
-            ));
+            out.insert(
+                format!("DRIFT: user {username} is local to Pocket ID (no LDAP origin) and not in localUsers"),
+                format!("user/{username}"),
+            );
         }
     }
     let declared_claim_users: BTreeSet<String> =
@@ -125,11 +148,14 @@ pub fn drift_lines(decl: &Declaration, declc: &ClaimsDeclaration, live: &LiveSta
                     .any(|c| c.get("key").and_then(Value::as_str) == Some(declc.claim.as_str()))
             });
         if has_claim && !declared_claim_users.contains(&username) {
-            out.insert(format!(
-                "DRIFT: user {username} holds the claim {} but no mailbox is declared for them",
-                declc.claim
-            ));
+            out.insert(
+                format!(
+                    "DRIFT: user {username} holds the claim {} but no mailbox is declared for them",
+                    declc.claim
+                ),
+                format!("user/{username}/claim/{}", declc.claim),
+            );
         }
     }
-    out.into_iter().collect()
+    out
 }

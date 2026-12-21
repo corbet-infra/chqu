@@ -2,8 +2,9 @@
 //! different) and DRIFT (live but not declared) checks of the shell's jq
 //! program, translated line for line. Findings are sorted (`sort -u`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use driftreport::{Action, Drift};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -64,19 +65,56 @@ fn jvalue(v: Option<&Value>) -> String {
     }
 }
 
+/// The findings of one comparison: the lines the program prints (sorted, each once) with what the report says of them.
+#[derive(Default)]
+pub struct Findings {
+    lines: BTreeMap<String, Drift>,
+    missing_attributes: Vec<Drift>,
+    users: usize,
+    groups: usize,
+}
+
+impl Findings {
+    fn apply(&mut self, line: String, object: String, action: Action) {
+        self.lines.insert(line, Drift::new(object, action));
+    }
+
+    fn foreign(&mut self, line: String, object: String) {
+        self.lines.insert(line, Drift::new(object, Action::Foreign));
+    }
+
+    fn starting(&self, prefix: &'static str) -> impl Iterator<Item = (&String, &Drift)> {
+        self.lines
+            .iter()
+            .filter(move |(l, _)| l.starts_with(prefix))
+    }
+
+    /// What is declared and not live as declared.
+    pub fn to_apply(&self) -> Vec<Drift> {
+        self.missing_attributes
+            .iter()
+            .chain(self.starting("APPLY:").map(|(_, d)| d))
+            .cloned()
+            .collect()
+    }
+}
+
 pub struct Outcome {
     pub apply_problems: usize,
     pub drift: usize,
+    /// What is live and not declared.
+    pub foreign: Vec<Drift>,
+    /// Declared schema attributes the live schema still lacks. The shell's verify did not look for them, so they
+    /// are not counted in `apply_problems`; a report must not call such a run applied.
+    pub missing_attributes: Vec<Drift>,
 }
 
-/// Run the verify: fetch the live directory, print the findings and the two
-/// summary lines exactly as the shell did (`declared: ...` and `result: ...`),
-/// and return the counts. Exit-code decisions stay with the caller.
-pub fn verify(
+/// Fetch the live directory and compare the declaration with it.
+pub fn compare(
     client: &Client,
     decl: &Declaration,
     avatars_before: &BTreeMap<String, Vec<u8>>,
-) -> Result<Outcome, RunError> {
+) -> Result<Findings, RunError> {
     let live = client
         .gql_query(Q_VERIFY)
         .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
@@ -110,21 +148,29 @@ pub fn verify(
     let du_by_id = decl.users_by_id();
     let dg_by_name = decl.groups_by_name();
 
-    let mut findings: BTreeSet<String> = BTreeSet::new();
+    let mut findings = Findings::default();
 
     // ---- APPLY: declared, but missing or different in LLDAP
     for g in &decl.groups {
         let name = jvalue(g.get("name"));
         let live_g = lg.get(name.as_str());
         if live_g.is_none() {
-            findings.insert(format!("APPLY: group {name} is declared but missing"));
+            findings.apply(
+                format!("APPLY: group {name} is declared but missing"),
+                format!("group/{name}"),
+                Action::Create,
+            );
             continue;
         }
         let live_g = live_g.unwrap();
         for a in &gattr {
             if let Some(w) = want(g, a) {
                 if attr(live_g, a).as_ref() != Some(&w) {
-                    findings.insert(format!("APPLY: group {name} attribute {a} differs"));
+                    findings.apply(
+                        format!("APPLY: group {name} attribute {a} differs"),
+                        format!("group/{name}/attribute/{a}"),
+                        Action::Update,
+                    );
                 }
             }
         }
@@ -132,13 +178,21 @@ pub fn verify(
     for u in &decl.users {
         let id = jvalue(u.get("id"));
         let Some(l) = lu.get(id.as_str()) else {
-            findings.insert(format!("APPLY: user {id} is declared but missing"));
+            findings.apply(
+                format!("APPLY: user {id} is declared but missing"),
+                format!("user/{id}"),
+                Action::Create,
+            );
             continue;
         };
         for f in ["email", "displayName", "firstName", "lastName"] {
             let declared = u.get(f);
             if declared.is_some_and(|v| !v.is_null()) && declared != l.get(f) {
-                findings.insert(format!("APPLY: user {id} field {f} differs"));
+                findings.apply(
+                    format!("APPLY: user {id} field {f} differs"),
+                    format!("user/{id}/{f}"),
+                    Action::Update,
+                );
             }
         }
         if let Some(groups_arr) = u.get("groups").and_then(Value::as_array) {
@@ -158,16 +212,24 @@ pub fn verify(
             for g in groups_arr {
                 let gname = crate::apply::tostring(g);
                 if !live_groups.contains(&gname) {
-                    findings.insert(format!(
-                        "APPLY: user {id} is declared in group {gname} but is not a member"
-                    ));
+                    findings.apply(
+                        format!(
+                            "APPLY: user {id} is declared in group {gname} but is not a member"
+                        ),
+                        format!("user/{id}/group/{gname}"),
+                        Action::Create,
+                    );
                 }
             }
         }
         for a in &uattr {
             if let Some(w) = want(u, a) {
                 if attr(l, a).as_ref() != Some(&w) {
-                    findings.insert(format!("APPLY: user {id} attribute {a} differs"));
+                    findings.apply(
+                        format!("APPLY: user {id} attribute {a} differs"),
+                        format!("user/{id}/attribute/{a}"),
+                        Action::Update,
+                    );
                 }
             }
         }
@@ -180,7 +242,11 @@ pub fn verify(
             let now_b64 = l.get("avatar").and_then(Value::as_str).unwrap_or("");
             let now = decode_b64(now_b64);
             if now.as_deref() != Some(before.as_slice()) {
-                findings.insert(format!("APPLY: user {id} lost or changed their avatar"));
+                findings.apply(
+                    format!("APPLY: user {id} lost or changed their avatar"),
+                    format!("user/{id}/avatar"),
+                    Action::Update,
+                );
             }
         }
     }
@@ -194,9 +260,10 @@ pub fn verify(
             continue;
         }
         if !dg_by_name.contains_key(display) {
-            findings.insert(format!(
-                "DRIFT: group {display} exists in LLDAP but is not declared"
-            ));
+            findings.foreign(
+                format!("DRIFT: group {display} exists in LLDAP but is not declared"),
+                format!("group/{display}"),
+            );
         }
     }
     for l in users {
@@ -204,9 +271,10 @@ pub fn verify(
             continue;
         };
         let Some(declared) = du_by_id.get(id) else {
-            findings.insert(format!(
-                "DRIFT: user {id} exists in LLDAP but is not declared"
-            ));
+            findings.foreign(
+                format!("DRIFT: user {id} exists in LLDAP but is not declared"),
+                format!("user/{id}"),
+            );
             continue;
         };
         let declared_groups: Vec<String> = declared
@@ -220,17 +288,19 @@ pub fn verify(
                     continue;
                 };
                 if !declared_groups.iter().any(|x| x == gname) {
-                    findings.insert(format!(
-                        "DRIFT: user {id} is a member of {gname} in LLDAP but not declared there"
-                    ));
+                    findings.foreign(
+                        format!("DRIFT: user {id} is a member of {gname} in LLDAP but not declared there"),
+                        format!("user/{id}/group/{gname}"),
+                    );
                 }
             }
         }
         for a in &uattr {
             if attr(l, a).is_some() && want(declared, a).is_none() {
-                findings.insert(format!(
-                    "DRIFT: user {id} has attribute {a} in LLDAP but it is not declared"
-                ));
+                findings.foreign(
+                    format!("DRIFT: user {id} has attribute {a} in LLDAP but it is not declared"),
+                    format!("user/{id}/attribute/{a}"),
+                );
             }
         }
     }
@@ -243,9 +313,12 @@ pub fn verify(
         };
         for a in &gattr {
             if attr(l, a).is_some() && want(declared, a).is_none() {
-                findings.insert(format!(
-                    "DRIFT: group {display} has attribute {a} in LLDAP but it is not declared"
-                ));
+                findings.foreign(
+                    format!(
+                        "DRIFT: group {display} has attribute {a} in LLDAP but it is not declared"
+                    ),
+                    format!("group/{display}/attribute/{a}"),
+                );
             }
         }
     }
@@ -259,6 +332,16 @@ pub fn verify(
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
+        for n in declared_names.iter() {
+            if !attrs
+                .iter()
+                .any(|a| a.get("name").and_then(Value::as_str) == Some(n.as_str()))
+            {
+                findings
+                    .missing_attributes
+                    .push(Drift::new(format!("{label}-attribute/{n}"), Action::Create));
+            }
+        }
         for a in &attrs {
             let hardcoded = a
                 .get("isHardcoded")
@@ -271,37 +354,51 @@ pub fn verify(
                 continue;
             };
             if !declared_names.iter().any(|x| x == n) {
-                findings.insert(format!(
-                    "DRIFT: {label} attribute {n} exists in the LLDAP schema but is not declared"
-                ));
+                findings.foreign(
+                    format!("DRIFT: {label} attribute {n} exists in the LLDAP schema but is not declared"),
+                    format!("{label}-attribute/{n}"),
+                );
             }
         }
     }
 
-    let report: Vec<&String> = findings
-        .iter()
-        .filter(|f| f.starts_with("APPLY:"))
+    findings.users = users.len();
+    findings.groups = groups.len();
+    Ok(findings)
+}
+
+/// Run the verify: fetch the live directory, print the findings and the two
+/// summary lines exactly as the shell did (`declared: ...` and `result: ...`),
+/// and return the counts. Exit-code decisions stay with the caller.
+pub fn verify(
+    client: &Client,
+    decl: &Declaration,
+    avatars_before: &BTreeMap<String, Vec<u8>>,
+) -> Result<Outcome, RunError> {
+    let findings = compare(client, decl, avatars_before)?;
+    let apply_problems = findings.starting("APPLY:").count();
+    let foreign: Vec<Drift> = findings
+        .starting("DRIFT:")
+        .map(|(_, d)| d.clone())
         .collect();
-    let drift: Vec<&String> = findings
-        .iter()
-        .filter(|f| f.starts_with("DRIFT:"))
-        .collect();
-    for line in &report {
+    for (line, _) in findings.starting("APPLY:") {
         println!("{line}");
     }
-    for line in &drift {
+    for (line, _) in findings.starting("DRIFT:") {
         println!("{line}");
     }
     println!(
         "declared: {} users, {} groups; live: {} users, {} groups (3 built in)",
         decl.users.len(),
         decl.groups.len(),
-        users.len(),
-        groups.len()
+        findings.users,
+        findings.groups
     );
     Ok(Outcome {
-        apply_problems: report.len(),
-        drift: drift.len(),
+        apply_problems,
+        drift: foreign.len(),
+        foreign,
+        missing_attributes: findings.missing_attributes,
     })
 }
 

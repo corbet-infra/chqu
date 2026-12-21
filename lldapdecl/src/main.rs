@@ -28,13 +28,18 @@
 //! 4 protocol failures (LLDAP unreachable, login impossible) where the shell
 //! died inside a curl/jq pipeline.
 //!
-//! No local state is written. The password is held only in memory and sent
+//! `--report FILE` (the only argument) also writes what the run found as a drift report; see `report.rs`. With it
+//! the exit codes are 0 applied, 3 drift in fatal mode, 1 failed (also where it is 4 without), 2 bad input, and a
+//! report is written with 0 and 3 only.
+//!
+//! Without `--report` no local state is written. The password is held only in memory and sent
 //! only in the login body; the token only in an Authorization header.
 
 mod apply;
 mod client;
 mod declared;
 mod prune;
+mod report;
 mod verify;
 
 use std::collections::BTreeMap;
@@ -61,6 +66,7 @@ struct Config {
     declared_dir: PathBuf,
     drift_mode: String, // "report" | "fatal"
     prune: bool,
+    report: Option<PathBuf>,
 }
 
 fn env_or(key: &str, default: &str) -> String {
@@ -81,8 +87,33 @@ fn required(key: &str) -> Result<String, RunError> {
     }
 }
 
+/// The arguments: nothing, or `--report FILE`.
+fn report_file() -> Result<Option<PathBuf>, RunError> {
+    let usage = || RunError::Exit(2, "usage: lldapdecl [--report FILE]".to_owned());
+    let mut args = std::env::args_os().skip(1);
+    let Some(first) = args.next() else {
+        return Ok(None);
+    };
+    match (first.to_str(), args.next(), args.next()) {
+        (Some("--report"), Some(file), None) if !file.is_empty() => Ok(Some(PathBuf::from(file))),
+        _ => Err(usage()),
+    }
+}
+
 fn main() -> ExitCode {
-    match run() {
+    let result = report_file().and_then(|report| {
+        let reporting = report.is_some();
+        run(report).map_err(|RunError::Exit(code, msg)| {
+            // a run with a report has one code for "failed"
+            let code = if reporting && code == PROTOCOL_EXIT {
+                1
+            } else {
+                code
+            };
+            RunError::Exit(code, msg)
+        })
+    });
+    match result {
         Ok(code) => ExitCode::from(code),
         Err(RunError::Exit(code, msg)) => {
             eprintln!("{msg}");
@@ -91,7 +122,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<u8, RunError> {
+fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     // The shell read its contract in this order, under `set -u`: an unset or
     // empty LLDAP_ADMIN_PASSWORD aborts before anything else (exit 1, the
     // shell's own message). The three variables that used to carry a
@@ -123,6 +154,7 @@ fn run() -> Result<u8, RunError> {
         declared_dir: PathBuf::from(declared_dir),
         drift_mode,
         prune,
+        report: report_path,
     };
 
     // 1. the declaration, checked before any server contact (exit 2)
@@ -147,6 +179,12 @@ fn run() -> Result<u8, RunError> {
     // update can carry each one over as its avatar_file.
     let avatars_before = read_avatars(&client, &decl)?;
 
+    // For the report: what the apply is about to create or change.
+    let mut drift = match &cfg.report {
+        Some(_) => verify::compare(&client, &decl, &avatars_before)?.to_apply(),
+        None => Vec::new(),
+    };
+
     // 3. the additive apply
     println!("=== apply (additive: DO_CLEANUP=false) ===");
     apply::apply(&client, &decl, &avatars_before)?;
@@ -155,7 +193,7 @@ fn run() -> Result<u8, RunError> {
     if cfg.prune {
         println!();
         println!("=== prune (attributes only) ===");
-        prune::prune(&client, &decl)?;
+        drift.extend(prune::prune(&client, &decl)?);
     }
 
     // 5. verify against the live directory
@@ -169,10 +207,22 @@ fn run() -> Result<u8, RunError> {
     if outcome.apply_problems > 0 {
         return Ok(1);
     }
-    if outcome.drift > 0 && cfg.drift_mode == "fatal" {
-        return Ok(3);
+    let fatal = outcome.drift > 0 && cfg.drift_mode == "fatal";
+    let mut code = 0;
+    if let Some(path) = &cfg.report {
+        if let Some(lacking) = outcome.missing_attributes.first() {
+            return Err(RunError::Exit(
+                1,
+                format!(
+                    "lldapdecl: {} is declared and was not created: no report",
+                    lacking.object
+                ),
+            ));
+        }
+        drift.extend(outcome.foreign);
+        code = report::write(path, &cfg.url, drift)?;
     }
-    Ok(0)
+    Ok(if fatal { 3 } else { code })
 }
 
 /// The shell's wait loop: 30 tries, "waiting for lldap ..." after each
