@@ -35,7 +35,15 @@ pub fn planned(
         let object = format!("client/{}", op.id());
         match op {
             PlanOp::Problem { .. } => {}
-            PlanOp::Create { .. } => drift.push(Drift::new(object, Action::Create)),
+            PlanOp::Create { restricted, .. } => {
+                if *restricted {
+                    drift.push(Drift::new(
+                        format!("{object}/allowedUserGroups"),
+                        Action::Update,
+                    ));
+                }
+                drift.push(Drift::new(object, Action::Create));
+            }
             PlanOp::Update { fields, .. } => {
                 for field in fields {
                     drift.push(Drift::new(format!("{object}/{field}"), Action::Update));

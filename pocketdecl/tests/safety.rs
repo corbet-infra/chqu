@@ -75,6 +75,7 @@ fn run(fake: &fake::Fake, dir: &Path, args: &[&str]) -> Output {
         .current_dir(dir)
         .env_clear()
         .env("POCKET_ID_API_KEY", "fake-key")
+        .env("DRY_RUN", "0")
         .env("POCKET_ID_URL", fake.url())
         .env("DECLARED_DIR", dir)
         .env("POCKETDECL_HEALTH_TRIES", "2")
@@ -283,6 +284,7 @@ fn a_dry_run_says_by_its_exit_code_whether_anything_differs() {
         let out = Command::new(env!("CARGO_BIN_EXE_pocketdecl"))
             .env_clear()
             .env("POCKET_ID_API_KEY", "fake-key")
+            .env("DRY_RUN", "0")
             .env("POCKET_ID_URL", fake.url())
             .env("DECLARED_DIR", &dir)
             .env("DRY_RUN", "1")
@@ -326,4 +328,77 @@ fn the_version_needs_no_environment() {
         String::from_utf8_lossy(&out.stdout),
         format!("pocketdecl {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+/// The dry run of one declared client against `state`, with its report's entries.
+fn planned(state: fake::State, tag: &str, client: &Value) -> (Output, String) {
+    let dir = tmpdir(tag, client);
+    let fake = fake::Fake::start(state);
+    let out = Command::new(env!("CARGO_BIN_EXE_pocketdecl"))
+        .args(["--report", "report.json"])
+        .current_dir(&dir)
+        .env_clear()
+        .env("POCKET_ID_API_KEY", "fake-key")
+        .env("POCKET_ID_URL", fake.url())
+        .env("DECLARED_DIR", &dir)
+        .env("DRY_RUN", "1")
+        .output()
+        .expect("run pocketdecl");
+    assert!(fake.write_requests().is_empty());
+    let report = std::fs::read_to_string(dir.join("report.json")).expect("report");
+    (out, report)
+}
+
+#[test]
+fn a_dry_run_names_the_groups_that_get_access() {
+    let two_groups = || {
+        let mut st = live();
+        st.groups.push(fake::GroupRow {
+            id: json!("g2"),
+            name: "admins".into(),
+            ldap_id: Some("cn=admins".into()),
+        });
+        st
+    };
+    let mut c = declared();
+    c["allowedUserGroups"] = json!(["staff", "admins"]);
+    let line = "WOULD: set the allowed groups of client App (c1) to 2 group(s): admins, staff";
+
+    // a client that is there
+    let (out, _) = planned(two_groups(), "names-update", &c);
+    assert!(text(&out).contains(line), "{}", text(&out));
+
+    // and one that the run creates
+    let mut st = two_groups();
+    st.clients.clear();
+    let (out, report) = planned(st, "names-create", &c);
+    assert!(text(&out).contains(line), "{}", text(&out));
+    assert!(
+        text(&out).contains("2 write operation(s) planned"),
+        "{}",
+        text(&out)
+    );
+    assert!(report.contains("client/c1/allowedUserGroups"), "{report}");
+}
+
+/// A variable that is lost or misspelt never makes a run that writes.
+#[test]
+fn a_run_without_dry_run_0_or_1_is_refused_before_any_request() {
+    let fake = fake::Fake::start(live());
+    let dir = tmpdir("dry-unset", &declared());
+    for value in [None, Some(""), Some("true"), Some("01")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocketdecl"));
+        cmd.env_clear()
+            .env("POCKET_ID_API_KEY", "fake-key")
+            .env("POCKET_ID_URL", fake.url())
+            .env("DECLARED_DIR", &dir)
+            .env("DRYRUN", "1");
+        if let Some(v) = value {
+            cmd.env("DRY_RUN", v);
+        }
+        let out = cmd.output().expect("run pocketdecl");
+        assert_eq!(out.status.code(), Some(2), "{value:?} {}", text(&out));
+        assert!(text(&out).contains("DRY_RUN must be given as 0 or 1"));
+    }
+    assert!(fake.requests().is_empty());
 }

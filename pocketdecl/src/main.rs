@@ -12,9 +12,9 @@
 //!
 //! Environment: `POCKET_ID_API_KEY`, `POCKET_ID_URL` and `DECLARED_DIR`
 //! are required (unset or empty is exit 1, checked in that order, before
-//! touching files or the network); `CA_FILE` (empty: system roots),
-//! `DRIFT_MODE` (`report`|`fatal`, default `report`) and `DRY_RUN`
-//! (`0`|`1`, default `0`) are optional. The test-only
+//! touching files or the network); `DRY_RUN` (`0`|`1`) is required too and
+//! has no default (exit 2). `CA_FILE` (empty: system roots) and
+//! `DRIFT_MODE` (`report`|`fatal`, default `report`) are optional. The test-only
 //! `POCKETDECL_HEALTH_TRIES` / `POCKETDECL_HEALTH_DELAY_MS` /
 //! `POCKETDECL_HTTP_TIMEOUT_SECS` shorten the waits; unset means the
 //! shell's values (30 tries, 5 s apart, 60 s timeouts).
@@ -47,7 +47,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use claims::ClaimOp;
 use plan::PlanOp;
@@ -136,6 +136,26 @@ fn main() -> ExitCode {
     }
 }
 
+/// The dry run's line for a client's allowed groups, by name: it says who gets access.
+fn would_set_groups(name: &str, id: &str, user_group_ids: &[Value], live: &LiveState) {
+    let mut names: Vec<&str> = live
+        .groups
+        .iter()
+        .filter(|g| g.get("id").is_some_and(|i| user_group_ids.contains(i)))
+        .filter_map(|g| g.get("name").and_then(Value::as_str))
+        .collect();
+    names.sort_unstable();
+    let list = if names.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", names.join(", "))
+    };
+    println!(
+        "WOULD: set the allowed groups of client {name} ({id}) to {} group(s){list}",
+        user_group_ids.len()
+    );
+}
+
 fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     // Required variables first, in this order, before touching files or
     // the network (exit 1); then DRIFT_MODE / DRY_RUN (exit 2).
@@ -149,11 +169,11 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
             "DRIFT_MODE must be report or fatal".into(),
         ));
     }
-    let dry_s = env_or("DRY_RUN", "0");
-    let dry_run = match dry_s.as_str() {
-        "0" => false,
-        "1" => true,
-        _ => return Err(RunError::Exit(2, "DRY_RUN must be 0 or 1".into())),
+    // No default: a run that writes is asked for by name, so a variable lost or misspelt writes nothing.
+    let dry_run = match std::env::var("DRY_RUN").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => return Err(RunError::Exit(2, "DRY_RUN must be given as 0 or 1".into())),
     };
     let cfg = Config {
         url,
@@ -241,6 +261,9 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
             } => {
                 if cfg.dry_run {
                     println!("WOULD: create client {name} ({id})");
+                    if *restricted {
+                        would_set_groups(name, id, user_group_ids, &live);
+                    }
                     continue;
                 }
                 match client.post("/oidc/clients", body) {
@@ -295,10 +318,7 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
                 user_group_ids,
             } => {
                 if cfg.dry_run {
-                    println!(
-                        "WOULD: set the allowed groups of client {name} ({id}) to {} group(s)",
-                        user_group_ids.len()
-                    );
+                    would_set_groups(name, id, user_group_ids, &live);
                     continue;
                 }
                 let b = json!({"userGroupIds": user_group_ids});
@@ -371,7 +391,20 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     if cfg.dry_run {
         // The shell counted lines that are not problems: every planned
         // operation. Problems were counted above, writes were not made.
+        // A restricted client that is created has its groups set by a second one.
         let planned = client_plan.iter().filter(|o| !o.is_problem()).count()
+            + client_plan
+                .iter()
+                .filter(|o| {
+                    matches!(
+                        o,
+                        PlanOp::Create {
+                            restricted: true,
+                            ..
+                        }
+                    )
+                })
+                .count()
             + claim_plan.iter().filter(|o| !o.is_problem()).count();
         let drift = verify::drift_lines(&decl, &declc, &live);
         for d in &drift {

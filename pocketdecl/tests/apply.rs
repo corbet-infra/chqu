@@ -49,6 +49,7 @@ fn run_env(fake_url: &str, decl_dir: &Path, extra: &[(&str, &str)], remove: &[&s
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocketdecl"));
     cmd.env_clear()
         .env("POCKET_ID_API_KEY", API_KEY)
+        .env("DRY_RUN", "0")
         .env("POCKET_ID_URL", fake_url)
         .env("DECLARED_DIR", decl_dir)
         .env("POCKETDECL_HEALTH_TRIES", "3")
@@ -649,6 +650,7 @@ fn required_env_and_usage_errors() {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocketdecl"));
             cmd.env_clear()
                 .env("POCKET_ID_API_KEY", API_KEY)
+                .env("DRY_RUN", "0")
                 .env("POCKET_ID_URL", fake.url())
                 .env("DECLARED_DIR", &dir);
             if empty {
@@ -673,7 +675,7 @@ fn required_env_and_usage_errors() {
 
     let out = run_with(&fake.url(), &dir, &[("DRY_RUN", "yes")]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("DRY_RUN must be 0 or 1"));
+    assert!(stderr(&out).contains("DRY_RUN must be given as 0 or 1"));
 }
 
 #[test]

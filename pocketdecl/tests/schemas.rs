@@ -32,6 +32,7 @@ fn run(fake: &fake::Fake, tag: &str, clients: &Value, claims: &Value) -> Output 
     let out = Command::new(env!("CARGO_BIN_EXE_pocketdecl"))
         .env_clear()
         .env("POCKET_ID_API_KEY", "fake-key")
+        .env("DRY_RUN", "0")
         .env("POCKET_ID_URL", fake.url())
         .env("DECLARED_DIR", &dir)
         .env("DRY_RUN", "1")

@@ -50,7 +50,7 @@ differ after the apply.
    `result: apply-problems=N drift=M mode=...`.
 
 With `DRY_RUN=1` nothing is written: the plan is printed as `WOULD:`
-lines, then the `DRIFT:` lines, and the run ends with
+lines (the allowed groups of a client by name), then the `DRIFT:` lines, and the run ends with
 `result: dry run, N write operation(s) planned, apply-problems=M drift=K mode=...`.
 It exits 3 when there is something to change or drift (in either mode), 1 with
 a problem, else 0.
@@ -64,7 +64,7 @@ a problem, else 0.
 | `DECLARED_DIR` | *(required)* | where `oidc-clients.json` and `user-claims.json` are |
 | `CA_FILE` | *(empty)* | PEM trust store for an HTTPS front; empty means the system roots (and plain HTTP works) |
 | `DRIFT_MODE` | `report` | `report` or `fatal` |
-| `DRY_RUN` | `0` | `1` prints the plan and writes nothing |
+| `DRY_RUN` | *(required)* | `0` writes, `1` prints the plan and writes nothing; anything else, or none, exits 2 before any request |
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the API key first, then the URL and the directory). No default
@@ -129,6 +129,7 @@ holds a claim other than the declared one.
   and ignored groups on an unrestricted client.
 - A dry run exits 3 when there is something to change or drift and prints the
   drift lines; the shell's ended with 0.
+- `DRY_RUN` has to be given, so a variable that is lost writes nothing.
 - `POCKET_ID_URL` and `DECLARED_DIR` have no default (the shell had the
   deployment's values); the caller passes them.
 - `CA_FILE` empty selects the platform verifier (system roots) instead of

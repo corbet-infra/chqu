@@ -55,6 +55,7 @@ fn run(url: &str, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .current_dir(dir)
         .env_clear()
         .env("POCKET_ID_API_KEY", "fake-key")
+        .env("DRY_RUN", "0")
         .env("POCKET_ID_URL", url)
         .env("DECLARED_DIR", dir)
         .env("POCKETDECL_HEALTH_TRIES", "2")
