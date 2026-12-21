@@ -68,9 +68,10 @@ fn the_valid_examples_fit_and_are_read() {
     assert!(fits("oidc-declaration", &clients));
     assert!(fits("user-claims", &claims));
     let out = run(&fake_with_alice(), "valid", &clients, &claims);
+    // a dry run that was read and has something to change
     assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(3),
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)

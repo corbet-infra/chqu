@@ -25,7 +25,10 @@
 //! drift in fatal mode · 4 protocol failures (Pocket ID unreachable, a
 //! read failed; an `CA_FILE` that cannot be read).
 //!
-//! `--report FILE` (the only argument) also writes what the run found as a drift report; see `report.rs`. With it
+//! A dry run exits 3 when there is something to change or drift (in either
+//! mode), 1 with a problem, else 0. `--version` prints the name and version.
+//!
+//! `--report FILE` also writes what the run found as a drift report; see `report.rs`. With it
 //! the exit codes are 0 equal or applied, 3 differs and not applied (a dry run; drift in fatal mode), 1 failed
 //! (also where it is 4 without), 2 bad input, and a report is written with 0 and 3 only.
 //!
@@ -86,9 +89,14 @@ fn required(key: &str) -> Result<String, RunError> {
     }
 }
 
-/// The arguments: nothing, or `--report FILE`.
+/// The arguments: nothing, or `--report FILE`. `--version` is answered before.
 fn report_file() -> Result<Option<PathBuf>, RunError> {
-    let usage = || RunError::Exit(2, "usage: pocketdecl [--report FILE]".to_owned());
+    let usage = || {
+        RunError::Exit(
+            2,
+            "usage: pocketdecl [--report FILE | --version]".to_owned(),
+        )
+    };
     let mut args = std::env::args_os().skip(1);
     let Some(first) = args.next() else {
         return Ok(None);
@@ -100,6 +108,13 @@ fn report_file() -> Result<Option<PathBuf>, RunError> {
 }
 
 fn main() -> ExitCode {
+    // Answered without any variable set: a job asks this first, to refuse a version that does not know DRY_RUN
+    // (one that does not know `--version` either ends here with 1 and does nothing, as long as it is given no environment).
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--version") && args.next().is_none() {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let result = report_file().and_then(|report| {
         let reporting = report.is_some();
         run(report).map_err(|RunError::Exit(code, msg)| {
@@ -358,15 +373,21 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         // operation. Problems were counted above, writes were not made.
         let planned = client_plan.iter().filter(|o| !o.is_problem()).count()
             + claim_plan.iter().filter(|o| !o.is_problem()).count();
+        let drift = verify::drift_lines(&decl, &declc, &live);
+        for d in &drift {
+            println!("{d}");
+        }
         println!(
-            "result: dry run, {planned} write operation(s) planned, apply-problems={n_problems}"
+            "result: dry run, {planned} write operation(s) planned, apply-problems={n_problems} drift={} mode={}",
+            drift.len(),
+            cfg.drift_mode
         );
         let _ = n_writes;
         if n_problems > 0 {
             return Ok(1);
         }
         let Some(path) = &cfg.report else {
-            return Ok(0);
+            return Ok(if planned + drift.len() > 0 { 3 } else { 0 });
         };
         drift_entries.extend(verify::foreign(&decl, &declc, &live));
         return report::write(path, &cfg.url, false, drift_entries);

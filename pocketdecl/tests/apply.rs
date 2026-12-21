@@ -548,7 +548,7 @@ fn dry_run_plans_without_writing() {
     let out = run_with(&fake.url(), &dir, &[("DRY_RUN", "1")]);
     assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(3),
         "{}{}",
         stdout(&out),
         stderr(&out)

@@ -50,8 +50,10 @@ differ after the apply.
    `result: apply-problems=N drift=M mode=...`.
 
 With `DRY_RUN=1` nothing is written: the plan is printed as `WOULD:`
-lines and the run ends with
-`result: dry run, N write operation(s) planned, apply-problems=M`.
+lines, then the `DRIFT:` lines, and the run ends with
+`result: dry run, N write operation(s) planned, apply-problems=M drift=K mode=...`.
+It exits 3 when there is something to change or drift (in either mode), 1 with
+a problem, else 0.
 
 ## Environment
 
@@ -66,7 +68,8 @@ lines and the run ends with
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the API key first, then the URL and the directory). No default
-names a deployment. The only argument is `--report FILE` (any other exits 2);
+names a deployment. The arguments are `--report FILE` or `--version`, which prints the name and
+version and needs no variable (any other exits 2);
 without it nothing is written locally.
 Claim values are never printed — only the user name.
 
@@ -76,11 +79,13 @@ Test-only (unset in production): `POCKETDECL_HEALTH_TRIES`,
 
 ## Exit codes
 
-0 ok (drift tolerated in report mode) · 1 apply problems (a problem line,
+0 ok (drift tolerated in report mode; a dry run with nothing to change and no
+drift) · 1 apply problems (a problem line,
 a failed write, a lost logo or secret list), a dry run with problems, or
 a required variable missing · 2 usage errors (bad declaration, unknown
 client key, a restricted client without `allowedUserGroups`, bad
-`DRIFT_MODE`/`DRY_RUN`) · 3 drift in fatal mode ·
+`DRIFT_MODE`/`DRY_RUN`) · 3 drift in fatal mode, a dry run with something to
+change or drift ·
 4 protocol failures (Pocket ID unreachable, reading the live state
 failed, the CA file unreadable).
 
@@ -105,7 +110,7 @@ only (after 1 or 2 it is as it was):
 | Code | Meaning |
 |---|---|
 | 0 | nothing differs, or applied; drift may remain (`DRIFT_MODE=report`) |
-| 3 | a dry run with any entry (without `--report` it exits 0); applied, and drift in `DRIFT_MODE=fatal` |
+| 3 | a dry run with any entry; applied, and drift in `DRIFT_MODE=fatal` |
 | 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
 | 2 | bad input |
 
@@ -122,6 +127,8 @@ holds a claim other than the declared one.
   `backchannelLogoutURL` and other claims: the shell took a missing answer for an
   empty one, let a restricted client without `allowedUserGroups` lose its groups
   and ignored groups on an unrestricted client.
+- A dry run exits 3 when there is something to change or drift and prints the
+  drift lines; the shell's ended with 0.
 - `POCKET_ID_URL` and `DECLARED_DIR` have no default (the shell had the
   deployment's values); the caller passes them.
 - `CA_FILE` empty selects the platform verifier (system roots) instead of

@@ -59,11 +59,12 @@ cargo build --locked --release --target "$target"
 
 out="$CIDR_RELEASE_DIR/pocketdecl-v${CIDR_RELEASE_VERSION}-$target"
 install -m 0755 "$CARGO_TARGET_DIR/$target/release/pocketdecl" "$out"
-# The release file must be a static binary that runs anywhere and name no build path. pocketdecl has no `--version` flag
-# (it reads its contract from the environment and takes no arguments), so it must start: without its required variables it
-# refuses with "pocketdecl: POCKET_ID_API_KEY: POCKET_ID_API_KEY is required" and exit 1.
+# The release file must be a static binary that runs anywhere and name no build path, and it must start: `--version`
+# names the version without any variable set (a job asks that before it runs the program), and without its required
+# variables it refuses with "pocketdecl: POCKET_ID_API_KEY: POCKET_ID_API_KEY is required" and exit 1.
 file -b "$out" | grep -q 'static' || { echo "pocketdecl is not statically linked: $(file -b "$out")" >&2; exit 1; }
 if grep -a -q -E "$work|$cargo_home|$sysroot" "$out"; then echo "a build path is left in pocketdecl" >&2; exit 1; fi
 rc=0
 msg=$(env -i "$out" 2>&1 >/dev/null) || rc=$?
 { [ "$rc" = 1 ] && printf '%s' "$msg" | grep -q 'POCKET_ID_API_KEY is required'; } || { echo "pocketdecl does not start as expected (exit $rc): $msg" >&2; exit 1; }
+[ "$(env -i "$out" --version)" = "pocketdecl $CIDR_RELEASE_VERSION" ] || { echo "pocketdecl --version does not say $CIDR_RELEASE_VERSION" >&2; exit 1; }

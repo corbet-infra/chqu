@@ -113,8 +113,8 @@ fn a_dry_run_reports_what_differs_and_exits_3() {
     let dir = tmpdir("dry");
     let fake = fake::Fake::start(live());
     let env = [("DRY_RUN", "1")];
-    // without a report a dry run exits 0, as before
-    assert_eq!(run(&fake.url(), &dir, &[], &env).status.code(), Some(0));
+    // without a report a dry run exits 3 too: there is something to change
+    assert_eq!(run(&fake.url(), &dir, &[], &env).status.code(), Some(3));
     let out = run(&fake.url(), &dir, &["--report", "report.json"], &env);
     assert_eq!(out.status.code(), Some(3), "{}", text(&out));
     let r = report(&dir);

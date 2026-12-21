@@ -274,3 +274,56 @@ fn a_claim_nobody_declares_stays_and_is_reported() {
         json!([{"key": "team", "value": "red"}, {"key": "mailbox", "value": "anna@example.org"}])
     );
 }
+
+#[test]
+fn a_dry_run_says_by_its_exit_code_whether_anything_differs() {
+    let dry = |state: fake::State, tag: &str| {
+        let dir = tmpdir(tag, &declared());
+        let fake = fake::Fake::start(state);
+        let out = Command::new(env!("CARGO_BIN_EXE_pocketdecl"))
+            .env_clear()
+            .env("POCKET_ID_API_KEY", "fake-key")
+            .env("POCKET_ID_URL", fake.url())
+            .env("DECLARED_DIR", &dir)
+            .env("DRY_RUN", "1")
+            .output()
+            .expect("run pocketdecl");
+        assert!(fake.write_requests().is_empty());
+        out
+    };
+    // as declared
+    let out = dry(live(), "dry-same");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    // only something live that is not declared
+    let mut st = live();
+    st.users[0]
+        .custom_claims
+        .push(json!({"key": "team", "value": "red"}));
+    let out = dry(st, "dry-drift");
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(
+        text(&out).contains("DRIFT: user anna holds the claim team"),
+        "{}",
+        text(&out)
+    );
+    assert!(
+        text(&out).contains("0 write operation(s) planned, apply-problems=0 drift=1"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// A job asks this before it gives the program an environment.
+#[test]
+fn the_version_needs_no_environment() {
+    let out = Command::new(env!("CARGO_BIN_EXE_pocketdecl"))
+        .arg("--version")
+        .env_clear()
+        .output()
+        .expect("run pocketdecl");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("pocketdecl {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}

@@ -28,13 +28,16 @@
 //! 4 protocol failures (LLDAP unreachable, login impossible) where the shell
 //! died inside a curl/jq pipeline.
 //!
-//! `--report FILE` (the only argument) also writes what the run found as a drift report; see `report.rs`. With it
+//! `--version` prints the name and version and needs no variable.
+//!
+//! `--report FILE` also writes what the run found as a drift report; see `report.rs`. With it
 //! the exit codes are 0 applied, 3 drift in fatal mode, 1 failed (also where it is 4 without), 2 bad input, and a
 //! report is written with 0 and 3 only.
 //!
 //! With DRY_RUN=1 nothing is written: what a run would create, change or
 //! remove is printed as `WOULD:` lines by name, and the exit code is 3 when
-//! there is such a change, 1 when the declaration could not be carried out.
+//! there is such a change or drift, 1 when the declaration could not be
+//! carried out.
 //!
 //! Without `--report` no local state is written. The password is held only in memory and sent
 //! only in the login body; the token only in an Authorization header.
@@ -93,9 +96,9 @@ fn required(key: &str) -> Result<String, RunError> {
     }
 }
 
-/// The arguments: nothing, or `--report FILE`.
+/// The arguments: nothing, or `--report FILE`. `--version` is answered before.
 fn report_file() -> Result<Option<PathBuf>, RunError> {
-    let usage = || RunError::Exit(2, "usage: lldapdecl [--report FILE]".to_owned());
+    let usage = || RunError::Exit(2, "usage: lldapdecl [--report FILE | --version]".to_owned());
     let mut args = std::env::args_os().skip(1);
     let Some(first) = args.next() else {
         return Ok(None);
@@ -107,6 +110,13 @@ fn report_file() -> Result<Option<PathBuf>, RunError> {
 }
 
 fn main() -> ExitCode {
+    // Answered without any variable set: a job asks this first, to refuse a version that does not know DRY_RUN
+    // (one that does not know `--version` either ends here with 1 and does nothing, as long as it is given no environment).
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|a| a == "--version") && args.next().is_none() {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
     let result = report_file().and_then(|report| {
         let reporting = report.is_some();
         run(report).map_err(|RunError::Exit(code, msg)| {
@@ -231,7 +241,7 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
 }
 
 /// `DRY_RUN=1`: print the plan and end with 1 when a run could not carry the declaration out, else 3 when it would
-/// change something, else 0.
+/// change something or something is live and not declared, else 0.
 fn dry_run_of(
     client: &client::Client,
     cfg: &Config,
@@ -262,7 +272,11 @@ fn dry_run_of(
     if !plan.problems.is_empty() {
         return Ok(1);
     }
-    let changes = if plan.would.is_empty() { 0 } else { 3 };
+    let changes = if plan.would.is_empty() && foreign == 0 {
+        0
+    } else {
+        3
+    };
     match &cfg.report {
         // the report counts what is live and not declared too
         Some(path) => report::write(path, &cfg.url, false, plan.drift),

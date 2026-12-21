@@ -345,3 +345,43 @@ fn a_dry_run_fails_what_a_run_could_not_carry_out() {
     );
     assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
 }
+
+#[test]
+fn a_dry_run_with_only_drift_exits_3() {
+    let mut st = applied();
+    let id = st.next_group_id;
+    st.groups.insert(
+        "handmade".into(),
+        fake::GroupRow {
+            id,
+            attributes: Default::default(),
+        },
+    );
+    let fake = fake::Fake::start(st);
+    let out = run(
+        &fake,
+        &tmpdir("dry-drift", &declaration()),
+        &[("DRY_RUN", "1")],
+    );
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(
+        text(&out).contains("0 change(s) planned, apply-problems=0 drift=1"),
+        "{}",
+        text(&out)
+    );
+}
+
+/// A job asks this before it gives the program an environment.
+#[test]
+fn the_version_needs_no_environment() {
+    let out = Command::new(env!("CARGO_BIN_EXE_lldapdecl"))
+        .arg("--version")
+        .env_clear()
+        .output()
+        .expect("run lldapdecl");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("lldapdecl {}\n", env!("CARGO_PKG_VERSION"))
+    );
+}
