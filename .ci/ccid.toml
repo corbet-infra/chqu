@@ -18,10 +18,21 @@ commands = [
 ]
 cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 
+# --- pocketdecl --------------------------------------------------------------------------------
+# What `cargo fmt`, `cargo clippy` and `cargo test` ran, for the pocketdecl crate (a binary: the tests run against a fake Pocket ID).
+[checks.pocketdecl-rust]
+kind = "commands"
+commands = [
+  ["cargo", "fmt", "--manifest-path", "pocketdecl/Cargo.toml", "--all", "--", "--check"],
+  ["cargo", "test", "--locked", "--manifest-path", "pocketdecl/Cargo.toml"],
+  ["cargo", "clippy", "--all-targets", "--locked", "--manifest-path", "pocketdecl/Cargo.toml", "--", "-D", "warnings"],
+]
+cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
+
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["lldapdecl-rust"]
+checks = ["lldapdecl-rust", "pocketdecl-rust"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 

@@ -1,0 +1,22 @@
+[package]
+name = "pocketdecl"
+version = "0.1.0"
+edition = "2021"
+description = "Apply declared OIDC clients and per-user custom claims to Pocket ID, then verify and report drift"
+publish = false
+
+[[bin]]
+name = "pocketdecl"
+path = "src/main.rs"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# Its own manifest root and Cargo.lock: a change to another package of this
+# letter never moves its build.
+[workspace]
