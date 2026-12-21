@@ -68,7 +68,11 @@ a problem, else 0.
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the API key first, then the URL and the directory). No default
-names a deployment. The arguments are `--report FILE` or `--version`, which prints the name and
+names a deployment. The first line of the output is `DRY RUN: nothing is written` or `REAL RUN: what
+differs is written`, the last `DRY RUN ended with exit N` or `REAL RUN ended with
+exit N`, also when the run fails after `DRY_RUN` was read.
+
+The arguments are `--report FILE` or `--version`, which prints the name and
 version and needs no variable (any other exits 2);
 without it nothing is written locally.
 Claim values are never printed — only the user name.

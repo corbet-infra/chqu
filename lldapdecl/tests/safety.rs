@@ -569,3 +569,46 @@ fn a_dry_run_fails_a_new_user_without_an_email() {
     );
     assert!(fake.write_requests().is_empty());
 }
+
+/// The log of a Job says at both ends which kind of run it was, also when the run fails.
+#[test]
+fn the_first_and_the_last_line_say_whether_it_was_a_dry_run() {
+    let fake = fake::Fake::start(fake::State::empty());
+    let dir = tmpdir("kind", &declaration());
+    let lines = |dry: &str, url: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
+        cmd.env_clear();
+        for (k, v) in [
+            ("LLDAP_URL", fake.url()),
+            ("LLDAP_CA_FILE", dir.join("ca.crt").display().to_string()),
+            ("LLDAP_ADMIN_PASSWORD", "fake-password".to_owned()),
+        ] {
+            cmd.env(k, v);
+        }
+        let out = cmd
+            .env("LLDAP_URL", url)
+            .env("DECLARED_DIR", &dir)
+            .env("LLDAPDECL_HEALTH_TRIES", "1")
+            .env("LLDAPDECL_HEALTH_DELAY_MS", "1")
+            .env("DRY_RUN", dry)
+            .output()
+            .expect("run lldapdecl");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let code = out.status.code().expect("exit code");
+        (
+            said.lines().next().unwrap_or_default().to_owned(),
+            said.lines().last().unwrap_or_default().to_owned(),
+            code,
+        )
+    };
+    for (dry, first, kind) in [
+        ("1", "DRY RUN: nothing is written", "DRY RUN"),
+        ("0", "REAL RUN: what differs is written", "REAL RUN"),
+    ] {
+        for url in [fake.url().as_str(), "http://127.0.0.1:1"] {
+            let (head, tail, code) = lines(dry, url);
+            assert_eq!(head, first);
+            assert_eq!(tail, format!("{kind} ended with exit {code}"));
+        }
+    }
+}

@@ -88,7 +88,11 @@ email), else 0. What only the server can refuse is not seen.
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the password first, then the URL, the CA file and the directory).
-No default names a deployment. The arguments are `--report FILE` or `--version`, which prints
+No default names a deployment. The first line of the output is `DRY RUN: nothing is written` or `REAL RUN: what
+differs is written`, the last `DRY RUN ended with exit N` or `REAL RUN ended with
+exit N`, also when the run fails after `DRY_RUN` was read.
+
+The arguments are `--report FILE` or `--version`, which prints
 the name and version and needs no variable (any other exits 2); without it nothing is written locally. All payloads go through the
 request body as JSON, never through a command line, so a live directory with
 large avatars has no size limit here.

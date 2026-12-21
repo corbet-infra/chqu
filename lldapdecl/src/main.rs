@@ -56,6 +56,7 @@ mod verify;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use base64::Engine;
@@ -112,6 +113,9 @@ fn report_file() -> Result<Option<PathBuf>, RunError> {
     }
 }
 
+/// `DRY RUN` or `REAL RUN`, set once DRY_RUN is read: the first and the last line of the output name it.
+static KIND: OnceLock<&str> = OnceLock::new();
+
 fn main() -> ExitCode {
     // Answered without any variable set: a job asks this first, to refuse a version that does not know DRY_RUN
     // (one that does not know `--version` either ends here with 1 and does nothing, as long as it is given no environment).
@@ -132,13 +136,17 @@ fn main() -> ExitCode {
             RunError::Exit(code, msg)
         })
     });
-    match result {
-        Ok(code) => ExitCode::from(code),
+    let code = match result {
+        Ok(code) => code,
         Err(RunError::Exit(code, msg)) => {
             eprintln!("{msg}");
-            ExitCode::from(code)
+            code
         }
+    };
+    if let Some(kind) = KIND.get() {
+        println!("{kind} ended with exit {code}");
     }
+    ExitCode::from(code)
 }
 
 fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
@@ -171,6 +179,13 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         Ok("1") => true,
         _ => return Err(RunError::Exit(2, "DRY_RUN must be given as 0 or 1".into())),
     };
+    let (kind, does) = if dry_run {
+        ("DRY RUN", "nothing is written")
+    } else {
+        ("REAL RUN", "what differs is written")
+    };
+    KIND.set(kind).ok();
+    println!("{kind}: {does}");
     let cfg = Config {
         url,
         ca_file,

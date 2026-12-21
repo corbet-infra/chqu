@@ -402,3 +402,45 @@ fn a_run_without_dry_run_0_or_1_is_refused_before_any_request() {
     }
     assert!(fake.requests().is_empty());
 }
+
+/// The log of a Job says at both ends which kind of run it was, also when the run fails.
+#[test]
+fn the_first_and_the_last_line_say_whether_it_was_a_dry_run() {
+    let fake = fake::Fake::start(live());
+    let dir = tmpdir("kind", &declared());
+    let lines = |dry: &str, url: &str| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pocketdecl"));
+        cmd.env_clear();
+        for (k, v) in [
+            ("POCKET_ID_URL", fake.url()),
+            ("POCKET_ID_API_KEY", "fake-key".to_owned()),
+        ] {
+            cmd.env(k, v);
+        }
+        let out = cmd
+            .env("POCKET_ID_URL", url)
+            .env("DECLARED_DIR", &dir)
+            .env("POCKETDECL_HEALTH_TRIES", "1")
+            .env("POCKETDECL_HEALTH_DELAY_MS", "1")
+            .env("DRY_RUN", dry)
+            .output()
+            .expect("run pocketdecl");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        let code = out.status.code().expect("exit code");
+        (
+            said.lines().next().unwrap_or_default().to_owned(),
+            said.lines().last().unwrap_or_default().to_owned(),
+            code,
+        )
+    };
+    for (dry, first, kind) in [
+        ("1", "DRY RUN: nothing is written", "DRY RUN"),
+        ("0", "REAL RUN: what differs is written", "REAL RUN"),
+    ] {
+        for url in [fake.url().as_str(), "http://127.0.0.1:1"] {
+            let (head, tail, code) = lines(dry, url);
+            assert_eq!(head, first);
+            assert_eq!(tail, format!("{kind} ended with exit {code}"));
+        }
+    }
+}
