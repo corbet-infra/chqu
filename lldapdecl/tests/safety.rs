@@ -6,6 +6,7 @@ mod fake;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{json, Value};
 
@@ -58,8 +59,11 @@ fn text(out: &Output) -> String {
 
 /// A directory that holds what `declaration` declares.
 fn applied() -> fake::State {
+    // tests run side by side: each seeds from a directory of its own
+    static SEEDS: AtomicUsize = AtomicUsize::new(0);
+    let seed = format!("seed{}", SEEDS.fetch_add(1, Ordering::Relaxed));
     let fake = fake::Fake::start(fake::State::empty());
-    let out = run(&fake, &tmpdir("seed", &declaration()), &[]);
+    let out = run(&fake, &tmpdir(&seed, &declaration()), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));
     fake.state()
 }
