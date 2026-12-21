@@ -45,6 +45,12 @@ commands = [["bash", ".ci/lldapdecl-release-build.sh"]]
 # never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
 cache = false
 
+[checks.pocketdecl-release-build]
+kind = "commands"
+commands = [["bash", ".ci/pocketdecl-release-build.sh"]]
+# never cached: a cached check sees only its declared environment, and the release run hands over CIDR_RELEASE_*
+cache = false
+
 [publish]
 
 # Manifest-wide: every tool reaches every check. The musl C compiler is for the release build's `ring` (the pinned-nixpkgs
