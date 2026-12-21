@@ -192,16 +192,7 @@ pub fn prune(client: &Client, decl: &Declaration) -> Result<Vec<Drift>, RunError
     let actions = plan(client, decl)?;
     let mut removed = Vec::with_capacity(actions.len());
     for (mutation, what, object) in &actions {
-        // The only free text in a mutation is a name between double quotes;
-        // the shell checked every quoted string in the text.
-        for name in quoted_names(mutation) {
-            if !is_prune_safe(name) {
-                return Err(RunError::Exit(
-                    1,
-                    format!("PRUNE refused, unsafe name: {what}"),
-                ));
-            }
-        }
+        refuse_unsafe(mutation, what)?;
         let out = client
             .gql_query(mutation)
             .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
@@ -218,6 +209,19 @@ pub fn prune(client: &Client, decl: &Declaration) -> Result<Vec<Drift>, RunError
         println!("nothing to prune");
     }
     Ok(removed)
+}
+
+/// The only free text in a mutation is a name between double quotes; the shell
+/// checked every quoted string in the text.
+pub fn refuse_unsafe(mutation: &str, what: &str) -> Result<(), RunError> {
+    if quoted_names(mutation).iter().all(|n| is_prune_safe(n)) {
+        Ok(())
+    } else {
+        Err(RunError::Exit(
+            1,
+            format!("PRUNE refused, unsafe name: {what}"),
+        ))
+    }
 }
 
 /// `jq -c '.errors // .'` of the answer, keys in the order the server sent.

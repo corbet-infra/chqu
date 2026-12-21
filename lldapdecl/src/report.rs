@@ -19,10 +19,10 @@ fn target(url: &str) -> String {
     format!("{scheme}://{}", &rest[host..])
 }
 
-/// Write the report of a run that applied the declaration, and answer its exit code (0).
-pub fn write(path: &Path, url: &str, drift: Vec<Drift>) -> Result<u8, RunError> {
+/// Write the report and answer its exit code: 0 when `applied` or nothing differs, else 3.
+pub fn write(path: &Path, url: &str, applied: bool, drift: Vec<Drift>) -> Result<u8, RunError> {
     let mut report = Report::new("lldapdecl").compared(target(url));
-    report.applied = true;
+    report.applied = applied;
     report.drift = drift;
     report.write(path).map_err(|e| {
         RunError::Exit(

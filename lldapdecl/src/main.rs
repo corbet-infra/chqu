@@ -32,12 +32,17 @@
 //! the exit codes are 0 applied, 3 drift in fatal mode, 1 failed (also where it is 4 without), 2 bad input, and a
 //! report is written with 0 and 3 only.
 //!
+//! With DRY_RUN=1 nothing is written: what a run would create, change or
+//! remove is printed as `WOULD:` lines by name, and the exit code is 3 when
+//! there is such a change, 1 when the declaration could not be carried out.
+//!
 //! Without `--report` no local state is written. The password is held only in memory and sent
 //! only in the login body; the token only in an Authorization header.
 
 mod apply;
 mod client;
 mod declared;
+mod dry;
 mod prune;
 mod report;
 mod verify;
@@ -66,6 +71,7 @@ struct Config {
     declared_dir: PathBuf,
     drift_mode: String, // "report" | "fatal"
     prune: bool,
+    dry_run: bool,
     report: Option<PathBuf>,
 }
 
@@ -146,6 +152,11 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         "false" => false,
         _ => return Err(RunError::Exit(2, "PRUNE must be true or false".into())),
     };
+    let dry_run = match env_or("DRY_RUN", "0").as_str() {
+        "0" => false,
+        "1" => true,
+        _ => return Err(RunError::Exit(2, "DRY_RUN must be 0 or 1".into())),
+    };
     let cfg = Config {
         url,
         ca_file,
@@ -154,6 +165,7 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         declared_dir: PathBuf::from(declared_dir),
         drift_mode,
         prune,
+        dry_run,
         report: report_path,
     };
 
@@ -181,7 +193,11 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
 
     // Everything is read before anything is written: what cannot be read stops the run here. The findings are
     // what the apply is about to create or change (the report names them).
-    let mut drift = verify::compare(&client, &decl, &avatars_before)?.to_apply();
+    let findings = verify::compare(&client, &decl, &avatars_before)?;
+    if cfg.dry_run {
+        return dry_run_of(&client, &cfg, &decl, &findings);
+    }
+    let mut drift = findings.to_apply();
 
     // 3. the additive apply
     println!("=== apply (additive: DO_CLEANUP=false) ===");
@@ -209,9 +225,49 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     let mut code = 0;
     if let Some(path) = &cfg.report {
         drift.extend(outcome.foreign);
-        code = report::write(path, &cfg.url, drift)?;
+        code = report::write(path, &cfg.url, true, drift)?;
     }
     Ok(if fatal { 3 } else { code })
+}
+
+/// `DRY_RUN=1`: print the plan and end with 1 when a run could not carry the declaration out, else 3 when it would
+/// change something, else 0.
+fn dry_run_of(
+    client: &client::Client,
+    cfg: &Config,
+    decl: &declared::Declaration,
+    findings: &verify::Findings,
+) -> Result<u8, RunError> {
+    println!("=== dry run: nothing is written ===");
+    let mut plan = dry::plan(client, decl, findings, cfg.prune)?;
+    for line in plan.problems.iter().chain(&plan.would) {
+        println!("{line}");
+    }
+    let mut foreign = 0;
+    for (line, entry) in findings.drift_lines() {
+        println!("{line}");
+        foreign += 1;
+        // what the prune would remove is in the plan already
+        if !plan.drift.iter().any(|d| d.object == entry.object) {
+            plan.drift.push(entry.clone());
+        }
+    }
+    println!("{}", findings.counts(decl));
+    println!(
+        "result: dry run, {} change(s) planned, apply-problems={} drift={foreign} mode={}",
+        plan.would.len(),
+        plan.problems.len(),
+        cfg.drift_mode
+    );
+    if !plan.problems.is_empty() {
+        return Ok(1);
+    }
+    let changes = if plan.would.is_empty() { 0 } else { 3 };
+    match &cfg.report {
+        // the report counts what is live and not declared too
+        Some(path) => report::write(path, &cfg.url, false, plan.drift),
+        None => Ok(changes),
+    }
 }
 
 /// The shell's wait loop: 30 tries, "waiting for lldap ..." after each

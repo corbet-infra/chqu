@@ -203,3 +203,145 @@ fn an_answer_with_errors_stops_the_run_before_any_write() {
         );
     }
 }
+
+/// `DRY_RUN=1` writes nothing, names what a run would change, prints no value and says by its exit code whether
+/// there is something to change.
+#[test]
+fn a_dry_run_names_what_it_would_change_and_writes_nothing() {
+    let mutations = |fake: &fake::Fake| {
+        fake.requests()
+            .iter()
+            .filter(|r| r.body["query"].to_string().contains("mutation"))
+            .count()
+    };
+    let dry = [("DRY_RUN", "1"), ("PRUNE", "true"), ("DRIFT_MODE", "fatal")];
+
+    // nothing there yet
+    let fake = fake::Fake::start(fake::State::empty());
+    let out = run(&fake, &tmpdir("dry-empty", &declaration()), &dry);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    for line in [
+        "WOULD: create user attribute uidnumber",
+        "WOULD: create group commons",
+        "WOULD: create user anna",
+        "result: dry run, 3 change(s) planned, apply-problems=0 drift=0 mode=fatal",
+    ] {
+        assert!(text(&out).contains(line), "{line}: {}", text(&out));
+    }
+    assert_eq!(mutations(&fake), 0);
+
+    // as declared
+    let fake = fake::Fake::start(applied());
+    let out = run(&fake, &tmpdir("dry-same", &declaration()), &dry);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(text(&out).contains("0 change(s) planned"), "{}", text(&out));
+    assert_eq!(mutations(&fake), 0);
+
+    // a declared empty name over a live one is a change; no value is printed
+    let mut st = applied();
+    let anna = st.users.get_mut("anna").unwrap();
+    anna.first_name = "Realname".into();
+    anna.display_name = "Shown".into();
+    anna.groups.clear();
+    st.user_schema.push(fake::SchemaAttr {
+        name: "legacy".into(),
+        attribute_type: "STRING".into(),
+        is_list: false,
+        is_visible: true,
+        is_editable: false,
+        is_hardcoded: false,
+    });
+    let fake = fake::Fake::start(st);
+    let mut declared = declaration();
+    declared[0][0]["firstName"] = json!("");
+    let dir = tmpdir("dry-change", &declared);
+    let out = run(&fake, &dir, &dry);
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    for line in [
+        "WOULD: change user anna field firstName",
+        "WOULD: change user anna field displayName",
+        "WOULD: add user anna to group commons",
+        "WOULD: delete user attribute legacy from the schema",
+        "4 change(s) planned",
+    ] {
+        assert!(text(&out).contains(line), "{line}: {}", text(&out));
+    }
+    for value in ["Realname", "Shown", "Anna Example", "anna@example.org"] {
+        assert!(!text(&out).contains(value), "{value}: {}", text(&out));
+    }
+    assert_eq!(mutations(&fake), 0);
+
+    // with a report: exit 3, nothing applied
+    let report = dir.join("report.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_lldapdecl"))
+        .args(["--report", report.to_str().expect("path")])
+        .env("LLDAP_URL", fake.url())
+        .env("LLDAP_CA_FILE", dir.join("ca.crt"))
+        .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DECLARED_DIR", &dir)
+        .env("DRY_RUN", "1")
+        .output()
+        .expect("run lldapdecl");
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(&report).expect("report")).expect("json");
+    assert_eq!(written["applied"], json!(false));
+    assert!(written["drift"]
+        .as_array()
+        .expect("drift")
+        .iter()
+        .any(|d| d["object"] == "user/anna/firstName"));
+    assert_eq!(mutations(&fake), 0);
+}
+
+#[test]
+fn a_dry_run_names_an_empty_list_sent_over_a_value() {
+    let mut st = applied();
+    st.users
+        .get_mut("anna")
+        .unwrap()
+        .attributes
+        .insert("uidnumber".into(), vec!["7".into()]);
+    let fake = fake::Fake::start(st);
+    let mut declared = declaration();
+    declared[0][0]["uidnumber"] = json!([]);
+    let out = run(
+        &fake,
+        &tmpdir("dry-empty-list", &declared),
+        &[("DRY_RUN", "1")],
+    );
+    assert_eq!(out.status.code(), Some(3), "{}", text(&out));
+    assert!(
+        text(&out).contains("WOULD: send an empty list for user anna attribute uidnumber\n"),
+        "{}",
+        text(&out)
+    );
+}
+
+#[test]
+fn a_dry_run_fails_what_a_run_could_not_carry_out() {
+    let mut st = applied();
+    st.user_schema[0].is_editable = true;
+    let fake = fake::Fake::start(st);
+    let mut declared = declaration();
+    declared[0][0]["groups"] = json!(["commons", "ghost"]);
+    let out = run(
+        &fake,
+        &tmpdir("dry-problem", &declared),
+        &[("DRY_RUN", "1")],
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    for line in [
+        "APPLY: user attribute uidnumber has another isEditable than declared",
+        "APPLY: user anna is declared in group ghost, which is neither live nor declared",
+        "apply-problems=2",
+    ] {
+        assert!(text(&out).contains(line), "{line}: {}", text(&out));
+    }
+    let bad = run(
+        &fake,
+        &tmpdir("dry-value", &declaration()),
+        &[("DRY_RUN", "yes")],
+    );
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
+}

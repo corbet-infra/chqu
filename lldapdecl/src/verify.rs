@@ -2,7 +2,7 @@
 //! different) and DRIFT (live but not declared) checks of the shell's jq
 //! program, translated line for line. Findings are sorted (`sort -u`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use driftreport::{Action, Drift};
 use serde_json::Value;
@@ -79,6 +79,8 @@ fn jvalue(v: Option<&Value>) -> String {
 #[derive(Default)]
 pub struct Findings {
     lines: BTreeMap<String, Drift>,
+    live_groups: BTreeSet<String>,
+    emptied: Vec<String>,
     users: usize,
     groups: usize,
 }
@@ -96,6 +98,34 @@ impl Findings {
         self.lines
             .iter()
             .filter(move |(l, _)| l.starts_with(prefix))
+    }
+
+    pub fn apply_lines(&self) -> impl Iterator<Item = (&String, &Drift)> {
+        self.starting("APPLY:")
+    }
+
+    pub fn drift_lines(&self) -> impl Iterator<Item = (&String, &Drift)> {
+        self.starting("DRIFT:")
+    }
+
+    pub fn has_group(&self, name: &str) -> bool {
+        self.live_groups.contains(name)
+    }
+
+    /// `KIND/NAME/attribute/A` of each attribute declared as an empty list that is live with a value.
+    pub fn emptied(&self) -> &[String] {
+        &self.emptied
+    }
+
+    /// The `declared: ...; live: ...` line.
+    pub fn counts(&self, decl: &Declaration) -> String {
+        format!(
+            "declared: {} users, {} groups; live: {} users, {} groups (3 built in)",
+            decl.users.len(),
+            decl.groups.len(),
+            self.users,
+            self.groups
+        )
     }
 
     /// What is declared and not live as declared.
@@ -398,6 +428,29 @@ pub fn compare(
         }
     }
 
+    for (kind, names, objects, live) in [
+        ("group", &gattr, &dg_by_name, &lg),
+        ("user", &uattr, &du_by_id, &lu),
+    ] {
+        for (name, declared) in objects {
+            let Some(live) = live.get(name.as_str()) else {
+                continue;
+            };
+            for a in names {
+                let empty = declared
+                    .get(a)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty);
+                if empty && attr(live, a).is_some() {
+                    findings
+                        .emptied
+                        .push(format!("{kind}/{name}/attribute/{a}"));
+                }
+            }
+        }
+    }
+    findings.live_groups = lg.keys().cloned().collect();
+
     findings.users = users.len();
     findings.groups = groups.len();
     Ok(findings)
@@ -456,13 +509,7 @@ pub fn verify(
     for (line, _) in findings.starting("DRIFT:") {
         println!("{line}");
     }
-    println!(
-        "declared: {} users, {} groups; live: {} users, {} groups (3 built in)",
-        decl.users.len(),
-        decl.groups.len(),
-        findings.users,
-        findings.groups
-    );
+    println!("{}", findings.counts(decl));
     Ok(Outcome {
         apply_problems,
         drift: foreign.len(),

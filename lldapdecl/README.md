@@ -57,6 +57,19 @@ flow.
    `lldap_admin`, `lldap_password_manager` and `lldap_strict_readonly` are
    exempt from the group drift check.
 
+## Dry run
+
+`DRY_RUN=1` reads the live directory and writes nothing. It prints what a run
+would create, change or remove as `WOULD:` lines, by the names of objects and
+fields and never a value (with `PRUNE=true` also what would be removed), then the
+`DRIFT:` lines and
+`result: dry run, N change(s) planned, apply-problems=M drift=K mode=...`. It
+exits 3 when there is something to change, 1 when a run could not carry the
+declaration out (a flag LLDAP cannot change, a membership of a group that is
+neither live nor declared), else 0. The drift lines do not change that code; a
+run in `DRIFT_MODE=fatal` ends with 3 on them. What only the server can refuse
+is not seen.
+
 ## Environment
 
 | Variable | Default | Meaning |
@@ -71,7 +84,7 @@ flow.
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the password first, then the URL, the CA file and the directory).
-No default names a deployment. The only argument is `--report FILE` (any other
+No default names a deployment. `DRY_RUN` is `0` (default) or `1`. The only argument is `--report FILE` (any other
 exits 2); without it nothing is written locally. All payloads go through the
 request body as JSON, never through a command line, so a live directory with
 large avatars has no size limit here.
@@ -81,14 +94,14 @@ Test-only (unset in production): `LLDAPDECL_HEALTH_TRIES` and
 
 ## Exit codes
 
-0 ok (drift tolerated in report mode) · 1 apply problems, failed prune, a
+0 ok (drift tolerated in report mode; a dry run with nothing to change) · 1 apply problems, failed prune, a
 query answered with errors or without what was asked for, a required variable
 missing · 2 usage errors (password or
 avatar source declared, unsafe name, a key no schema file declares, bad
-`DRIFT_MODE`/`PRUNE`, declaration
+`DRIFT_MODE`/`PRUNE`/`DRY_RUN`, declaration
 not an array or unreadable, a schema file with an element that is not an
 object, a null attribute value next to another custom attribute) · 3 drift in
-fatal mode · 4 protocol failures (LLDAP unreachable, login impossible, the
+fatal mode, a dry run with something to change · 4 protocol failures (LLDAP unreachable, login impossible, the
 CA file unreadable, a query or a prune mutation answered with an HTTP error, the
 avatar query answered without a list of users) — the codes the shell surfaced only through a died
 curl/jq pipeline.
@@ -98,7 +111,7 @@ curl/jq pipeline.
 `lldapdecl --report FILE` also writes what the run found as a drift report
 (the library `driftreport` of `corbet-infra/chqp`, schema `drift-report` there).
 `compared` is the server's address without a user or a query; no entry carries a
-value. `applied` is true: the tool has no dry run, and the entries are what differed
+value. `applied` is false with `DRY_RUN=1`, else true; the entries are what differed
 before the apply and what is live but not declared.
 
 | Found | Entry |
@@ -113,8 +126,8 @@ only (after 1 or 2 it is as it was):
 
 | Code | Meaning |
 |---|---|
-| 0 | applied; drift may remain (`DRIFT_MODE=report`) |
-| 3 | applied, and drift in `DRIFT_MODE=fatal` |
+| 0 | nothing differs, or applied; drift may remain (`DRIFT_MODE=report`) |
+| 3 | a dry run with any entry; applied, and drift in `DRIFT_MODE=fatal` |
 | 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
 | 2 | bad input |
 
