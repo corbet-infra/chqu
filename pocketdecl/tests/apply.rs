@@ -448,6 +448,95 @@ fn drift_report_and_fatal() {
 }
 
 #[test]
+fn static_api_user_drift_exemption() {
+    let dir = tmpdir("staticapi");
+    write_decl(
+        &dir,
+        json!({
+            "clients": [app_client("c1", "Example App")],
+            "absent": [],
+            "localUsers": [],
+        }),
+        json!({"claim": "mailbox", "users": {"anna": "anna@example.org"}}),
+    );
+    let mut st = base_state();
+    st.clients
+        .insert("c1".into(), live_client("c1", "Example App"));
+    st.users.push(fake::UserRow {
+        id: "u-sa".into(),
+        username: "static-api-user-example".into(),
+        ldap_id: None,
+        first_name: "Static API User".into(),
+        custom_claims: vec![],
+    });
+    st.users.push(fake::UserRow {
+        id: "u-ns".into(),
+        username: "not-static-prefix".into(),
+        ldap_id: None,
+        first_name: "Static API User".into(),
+        custom_claims: vec![],
+    });
+    st.users.push(fake::UserRow {
+        id: "u-fake".into(),
+        username: "static-api-user-fake".into(),
+        ldap_id: None,
+        first_name: "Impostor".into(),
+        custom_claims: vec![],
+    });
+    let fake = fake::Fake::start(st);
+
+    // The exempt user (firstName and username prefix both match) raises no
+    // drift; the two boundary cases (only one half matches) each do.
+    let out = run_with(&fake.url(), &dir, &[("DRIFT_MODE", "fatal")]);
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let s = stdout(&out);
+    assert!(!s.contains("user static-api-user-example is local"), "{s}");
+    assert!(
+        s.contains(
+            "DRIFT: user not-static-prefix is local to Pocket ID (no LDAP origin) and not in localUsers"
+        ),
+        "{s}"
+    );
+    assert!(
+        s.contains(
+            "DRIFT: user static-api-user-fake is local to Pocket ID (no LDAP origin) and not in localUsers"
+        ),
+        "{s}"
+    );
+    assert!(s.contains("drift=2"), "{s}");
+
+    // With only the exempt user present, even fatal mode exits 0.
+    let mut st2 = base_state();
+    st2.clients
+        .insert("c1".into(), live_client("c1", "Example App"));
+    st2.users.push(fake::UserRow {
+        id: "u-sa".into(),
+        username: "static-api-user-example".into(),
+        ldap_id: None,
+        first_name: "Static API User".into(),
+        custom_claims: vec![],
+    });
+    let fake2 = fake::Fake::start(st2);
+    let out = run_with(&fake2.url(), &dir, &[("DRIFT_MODE", "fatal")]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let s = stdout(&out);
+    assert!(s.contains("drift=0"), "{s}");
+    assert!(!s.contains("DRIFT: user static-api-user-example"), "{s}");
+}
+
+#[test]
 fn dry_run_plans_without_writing() {
     let dir = tmpdir("dry");
     let clients =
@@ -620,6 +709,36 @@ fn declaration_validation_exits_2_before_contact() {
     assert_eq!(out.status.code(), Some(2));
     assert!(
         stderr(&out).contains("unknown key credentials"),
+        "{}",
+        stderr(&out)
+    );
+
+    // non-object element in clients (fails closed)
+    let dir = tmpdir("clientnotobj");
+    write_decl(
+        &dir,
+        json!({"clients": ["not-an-object"], "absent": [], "localUsers": []}),
+        json!({"claim": "mailbox", "users": {}}),
+    );
+    let out = run_with(&fake.url(), &dir, &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("oidc-clients.json: each client must be a JSON object"),
+        "{}",
+        stderr(&out)
+    );
+
+    // non-object element in absent (fails closed)
+    let dir = tmpdir("absentnotobj");
+    write_decl(
+        &dir,
+        json!({"clients": [], "absent": [42], "localUsers": []}),
+        json!({"claim": "mailbox", "users": {}}),
+    );
+    let out = run_with(&fake.url(), &dir, &[]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("oidc-clients.json: each absent entry must be a JSON object"),
         "{}",
         stderr(&out)
     );

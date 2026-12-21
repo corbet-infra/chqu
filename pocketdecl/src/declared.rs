@@ -74,22 +74,24 @@ fn load_clients(dir: &Path) -> Result<Declaration, String> {
     let absent = get_array("absent")?;
     let local_users = get_array("localUsers")?;
     for c in &clients {
-        if let Some(o) = c.as_object() {
-            for k in o.keys() {
-                if !CLIENT_KEYS.contains(&k.as_str()) {
-                    return Err(format!("oidc-clients.json: unknown key {k} on a client"));
-                }
+        let o = c
+            .as_object()
+            .ok_or_else(|| "oidc-clients.json: each client must be a JSON object".to_owned())?;
+        for k in o.keys() {
+            if !CLIENT_KEYS.contains(&k.as_str()) {
+                return Err(format!("oidc-clients.json: unknown key {k} on a client"));
             }
         }
     }
     for a in &absent {
-        if let Some(o) = a.as_object() {
-            for k in o.keys() {
-                if !ABSENT_KEYS.contains(&k.as_str()) {
-                    return Err(format!(
-                        "oidc-clients.json: unknown key {k} on an absent entry"
-                    ));
-                }
+        let o = a.as_object().ok_or_else(|| {
+            "oidc-clients.json: each absent entry must be a JSON object".to_owned()
+        })?;
+        for k in o.keys() {
+            if !ABSENT_KEYS.contains(&k.as_str()) {
+                return Err(format!(
+                    "oidc-clients.json: unknown key {k} on an absent entry"
+                ));
             }
         }
     }
