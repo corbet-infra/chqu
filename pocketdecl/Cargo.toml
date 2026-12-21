@@ -14,6 +14,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 
+[dev-dependencies]
+jsonschema = { version = "0.67", default-features = false }
+
 [lints.rust]
 unsafe_code = "forbid"
 

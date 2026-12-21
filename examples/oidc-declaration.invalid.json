@@ -1,0 +1,21 @@
+{
+  "clients": [
+    {
+      "id": "app",
+      "name": "App",
+      "callbackURLs": [
+        "https://app.example.net/cb"
+      ],
+      "isPublic": false,
+      "pkceEnabled": true,
+      "secret": "x"
+    }
+  ],
+  "absent": [
+    {
+      "id": "old",
+      "name": "Old"
+    }
+  ],
+  "localUsers": []
+}

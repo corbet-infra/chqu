@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The wanted OIDC clients (oidc-clients.json)",
+  "description": "chqu/pocketdecl/src/declared.rs: sixteen client keys, anything else is refused.",
+  "type": "object",
+  "properties": {
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {},
+          "name": {},
+          "description": {},
+          "launchURL": {},
+          "callbackURLs": {},
+          "logoutCallbackURLs": {},
+          "isPublic": {},
+          "pkceEnabled": {},
+          "requiresReauthentication": {},
+          "requiresPushedAuthorizationRequests": {},
+          "skipConsent": {},
+          "isGroupRestricted": {},
+          "accessTokenDurationMinutes": {},
+          "refreshTokenDurationMinutes": {},
+          "federatedIdentities": {},
+          "allowedUserGroups": {}
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "absent": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "localUsers": {
+      "type": "array",
+      "items": {}
+    }
+  },
+  "required": [
+    "clients",
+    "absent",
+    "localUsers"
+  ]
+}

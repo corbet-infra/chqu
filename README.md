@@ -19,5 +19,20 @@ The packages are independent: each is its own Rust crate with its own
 one with `cargo test --manifest-path lldapdecl/Cargo.toml`, or from inside its
 directory.
 
+## The declarations
+
+The files the two programs read have their JSON Schemas in [`schemas/`](schemas/),
+each with one valid and one invalid example in [`examples/`](examples/); the tests
+of the crates run the programs on them.
+
+| Schema | Files in `DECLARED_DIR` | Read by |
+|---|---|---|
+| `directory-declaration` | `users.json`, `groups.json`, `user-schema.json`, `group-schema.json` (joined in one object, keys `users`, `groups`, `user_schema`, `group_schema`) | `lldapdecl` |
+| `oidc-declaration` | `oidc-clients.json` | `pocketdecl` |
+| `user-claims` | `user-claims.json` | `pocketdecl` |
+
+A schema does not say everything a program checks: `lldapdecl` also refuses avatar
+sources and names that do not match `^[a-z0-9][a-z0-9._@-]*$`.
+
 Licence files are the owner's and are added by him; a new crate says
 `publish = false` and carries no licence text.

@@ -1,0 +1,6 @@
+{
+  "claim": "mailbox",
+  "users": {
+    "alice": "alice@example.net"
+  }
+}

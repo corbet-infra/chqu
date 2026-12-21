@@ -1,0 +1,25 @@
+{
+  "users": [
+    {
+      "id": "alice",
+      "email": "alice@example.net",
+      "displayName": "Alice",
+      "groups": [
+        "staff"
+      ],
+      "password_file": "/run/x"
+    }
+  ],
+  "groups": [
+    {
+      "name": "staff"
+    }
+  ],
+  "user_schema": [
+    {
+      "name": "mailbox",
+      "attributeType": "STRING"
+    }
+  ],
+  "group_schema": []
+}
