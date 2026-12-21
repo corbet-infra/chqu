@@ -228,7 +228,8 @@ fn a_dry_run_names_what_it_would_change_and_writes_nothing() {
         "WOULD: create user attribute uidnumber",
         "WOULD: create group commons",
         "WOULD: create user anna",
-        "result: dry run, 3 change(s) planned, apply-problems=0 drift=0 mode=fatal",
+        "WOULD: add user anna to group commons",
+        "result: dry run, 4 change(s) planned, apply-problems=0 drift=0 mode=fatal",
     ] {
         assert!(text(&out).contains(line), "{line}: {}", text(&out));
     }
@@ -388,4 +389,93 @@ fn the_version_needs_no_environment() {
         String::from_utf8_lossy(&out.stdout),
         format!("lldapdecl {}\n", env!("CARGO_PKG_VERSION"))
     );
+}
+
+/// A new user and a new group, with a membership and an attribute each.
+fn with_newcomers(groups: Value) -> [Value; 4] {
+    let mut declared = declaration();
+    declared[0].as_array_mut().unwrap().push(json!(
+        {"id":"bert","email":"bert@example.org","displayName":"Bert Example","groups":groups,"uidnumber":7}
+    ));
+    declared[1]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"staff","gidnumber":100}));
+    declared[3] = json!([{"name":"gidnumber","attributeType":"INTEGER","isEditable":false,"isList":false,"isVisible":true}]);
+    declared
+}
+
+#[test]
+fn a_dry_run_names_what_a_new_user_and_group_get() {
+    let declared = with_newcomers(json!(["lldap_admin", "staff"]));
+    let dir = tmpdir("newcomers", &declared);
+    let report = dir.join("report.json");
+    let entries = |env: &[(&str, &str)]| {
+        let fake = fake::Fake::start(applied());
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
+        cmd.arg("--report")
+            .arg(&report)
+            .env("LLDAP_URL", fake.url())
+            .env("LLDAP_CA_FILE", dir.join("ca.crt"))
+            .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+            .env("DECLARED_DIR", &dir);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run lldapdecl");
+        let r: Value = serde_json::from_slice(&std::fs::read(&report).expect("report"))
+            .expect("report is JSON");
+        let mut list: Vec<String> = r["drift"]
+            .as_array()
+            .expect("drift")
+            .iter()
+            .map(|d| {
+                format!(
+                    "{} {}",
+                    d["action"].as_str().unwrap(),
+                    d["object"].as_str().unwrap()
+                )
+            })
+            .collect();
+        list.sort();
+        (text(&out), list)
+    };
+    let (said, planned) = entries(&[("DRY_RUN", "1")]);
+    for line in [
+        "WOULD: add user bert to group lldap_admin",
+        "WOULD: add user bert to group staff",
+        "WOULD: set user bert attribute uidnumber",
+        "WOULD: set group staff attribute gidnumber",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    for entry in [
+        "create user/bert/group/lldap_admin",
+        "update user/bert/attribute/uidnumber",
+        "update group/staff/attribute/gidnumber",
+    ] {
+        assert!(planned.iter().any(|e| e == entry), "{entry}: {planned:?}");
+    }
+    // the run that writes names the same
+    assert_eq!(entries(&[]).1, planned);
+}
+
+#[test]
+fn a_dry_run_fails_a_new_user_in_a_group_that_is_neither_live_nor_declared() {
+    let declared = with_newcomers(json!(["lldap_admin", "nowhere"]));
+    let dir = tmpdir("nowhere", &declared);
+    let fake = fake::Fake::start(applied());
+    let out = run(&fake, &dir, &[("DRY_RUN", "1")]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains(
+            "APPLY: user bert is declared in group nowhere, which is neither live nor declared"
+        ),
+        "{}",
+        text(&out)
+    );
+    assert!(fake.write_requests().is_empty());
+    // as the run that writes does
+    let out = run(&fake, &dir, &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
 }

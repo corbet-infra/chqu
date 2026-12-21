@@ -61,7 +61,8 @@ flow.
 
 `DRY_RUN=1` reads the live directory and writes nothing. It prints what a run
 would create, change or remove as `WOULD:` lines, by the names of objects and
-fields and never a value (with `PRUNE=true` also what would be removed), then the
+fields and never a value, for a new user or group also its memberships and
+attributes (with `PRUNE=true` also what would be removed), then the
 `DRIFT:` lines and
 `result: dry run, N change(s) planned, apply-problems=M drift=K mode=...`. It
 exits 3 when there is something to change or drift (in either mode), 1 when a

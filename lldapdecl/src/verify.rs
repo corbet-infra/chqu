@@ -79,6 +79,9 @@ fn jvalue(v: Option<&Value>) -> String {
 #[derive(Default)]
 pub struct Findings {
     lines: BTreeMap<String, Drift>,
+    /// What a run also writes on an object it creates, by object: memberships and attributes. Not printed by the
+    /// verify, which says the object is missing; a report and a dry run name them.
+    implied: BTreeMap<String, Drift>,
     live_groups: BTreeSet<String>,
     emptied: Vec<String>,
     users: usize,
@@ -128,9 +131,21 @@ impl Findings {
         )
     }
 
+    pub fn implied(&self) -> impl Iterator<Item = (&String, &Drift)> {
+        self.implied.iter()
+    }
+
+    fn implies(&mut self, object: String, action: Action) {
+        self.implied
+            .insert(object.clone(), Drift::new(object, action));
+    }
+
     /// What is declared and not live as declared.
     pub fn to_apply(&self) -> Vec<Drift> {
-        self.starting("APPLY:").map(|(_, d)| d.clone()).collect()
+        self.starting("APPLY:")
+            .chain(self.implied())
+            .map(|(_, d)| d.clone())
+            .collect()
     }
 }
 
@@ -196,6 +211,9 @@ pub fn compare(
                 format!("group/{name}"),
                 Action::Create,
             );
+            for a in gattr.iter().filter(|a| want(g, a).is_some()) {
+                findings.implies(format!("group/{name}/attribute/{a}"), Action::Update);
+            }
             continue;
         }
         let live_g = live_g.unwrap();
@@ -219,6 +237,18 @@ pub fn compare(
                 format!("user/{id}"),
                 Action::Create,
             );
+            for g in u
+                .get("groups")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let g = crate::apply::tostring(g);
+                findings.implies(format!("user/{id}/group/{g}"), Action::Create);
+            }
+            for a in uattr.iter().filter(|a| want(u, a).is_some()) {
+                findings.implies(format!("user/{id}/attribute/{a}"), Action::Update);
+            }
             continue;
         };
         for f in ["email", "displayName", "firstName", "lastName"] {

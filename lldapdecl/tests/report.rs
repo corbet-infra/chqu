@@ -102,6 +102,8 @@ fn an_applied_run_reports_what_it_created_and_what_is_foreign() {
             ("create", "group/commons"),
             ("create", "user/anna"),
             ("create", "user-attribute/uidnumber"),
+            ("update", "user/anna/attribute/uidnumber"),
+            ("create", "user/anna/group/commons"),
             ("foreign", "user/mallory"),
         ])
     );

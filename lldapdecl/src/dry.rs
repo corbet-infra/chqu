@@ -41,7 +41,7 @@ pub fn plan(
         problems: Vec::new(),
         drift: Vec::new(),
     };
-    for (line, entry) in findings.apply_lines() {
+    for (line, entry) in findings.apply_lines().chain(findings.implied()) {
         let parts: Vec<&str> = entry.object.splitn(4, '/').collect();
         let change = match parts[..] {
             // LLDAP cannot change a flag of a live attribute
