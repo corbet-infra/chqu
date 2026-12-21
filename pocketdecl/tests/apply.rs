@@ -299,6 +299,7 @@ fn absent_deleted_only_when_name_matches() {
 fn problems_for_missing_group_nonstandard_and_unknown_user() {
     let dir = tmpdir("problems");
     let mut c1 = app_client("c1", "Example App");
+    c1["isGroupRestricted"] = json!(true);
     c1["allowedUserGroups"] = json!(["nope"]);
     let c2 = app_client("c2", "Machines App");
     let clients = json!({"clients": [c1, c2], "absent": [], "localUsers": []});

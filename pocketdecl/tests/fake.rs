@@ -69,6 +69,8 @@ pub struct State {
     pub groups: Vec<GroupRow>,
     pub users: Vec<UserRow>,
     pub fail_http: Vec<String>,
+    /// Test hook: a GET whose path (without the query) equals the first part is answered with the second.
+    pub answer: Vec<(String, Value)>,
     pub flip_logo_on_update: Vec<String>,
     pub flip_secret_on_update: Vec<String>,
     pub page_size: usize,
@@ -89,6 +91,7 @@ impl State {
             None => serde_json::Map::new(),
         };
         o.insert("id".to_owned(), json!(id));
+        fill_fields(&mut o);
         if !o.contains_key("clientType") {
             o.insert(
                 "clientType".to_owned(),
@@ -119,6 +122,7 @@ impl State {
             None => serde_json::Map::new(),
         };
         o.insert("id".to_owned(), json!(id));
+        fill_fields(&mut o);
         if !o.contains_key("clientType") {
             o.insert(
                 "clientType".to_owned(),
@@ -456,6 +460,30 @@ fn handle_conn(mut stream: TcpStream, state: Arc<Mutex<State>>, log: Arc<Mutex<V
     let _ = stream.flush();
 }
 
+/// Pocket ID 2.19.3 answers every field of a client, set or not.
+fn fill_fields(client: &mut serde_json::Map<String, Value>) {
+    for (key, value) in [
+        ("description", json!("")),
+        ("launchURL", json!(null)),
+        ("callbackURLs", json!([])),
+        ("logoutCallbackURLs", json!([])),
+        ("isPublic", json!(false)),
+        ("pkceEnabled", json!(false)),
+        ("requiresReauthentication", json!(false)),
+        ("requiresPushedAuthorizationRequests", json!(false)),
+        ("skipConsent", json!(false)),
+        ("isGroupRestricted", json!(false)),
+        ("accessTokenDurationMinutes", json!(60)),
+        ("refreshTokenDurationMinutes", json!(43200)),
+    ] {
+        // Go reads a null into a bool, a number or a list as its zero value.
+        let slot = client.entry(key.to_owned()).or_insert(Value::Null);
+        if slot.is_null() {
+            *slot = value;
+        }
+    }
+}
+
 fn query_param(path: &str, key: &str) -> Option<String> {
     let q = path.split_once('?')?.1;
     for part in q.split('&') {
@@ -490,12 +518,18 @@ fn paginate(items: Vec<Value>, path: &str, page_size: usize) -> Value {
     };
     json!({
         "data": slice,
-        "pagination": {"page": page, "limit": effective, "total": total, "totalPages": total_pages},
+        "pagination": {"currentPage": page, "itemsPerPage": effective, "totalItems": total, "totalPages": total_pages},
     })
 }
 
 fn respond(state: &Arc<Mutex<State>>, method: &str, path: &str, body: &Value) -> (u16, Value) {
     let bare = path_only(path);
+    if method == "GET" {
+        let st = state.lock().expect("lock");
+        if let Some((_, payload)) = st.answer.iter().find(|(p, _)| *p == bare) {
+            return (200, payload.clone());
+        }
+    }
     if method == "GET" && bare == "/healthz" {
         return (200, json!({}));
     }

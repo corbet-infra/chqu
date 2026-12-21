@@ -105,7 +105,11 @@ fn the_client_keys_of_the_schema_are_the_ones_the_program_takes() {
     let (mut clients, claims) = examples();
     for key in keys.keys() {
         let client = clients["clients"][0].as_object_mut().expect("client");
-        client.entry(key.clone()).or_insert(Value::Null);
+        client.entry(key.clone()).or_insert(match key.as_str() {
+            "isGroupRestricted" => json!(false),
+            "allowedUserGroups" => json!([]),
+            _ => Value::Null,
+        });
     }
     let out = run(&fake_with_alice(), "keys", &clients, &claims);
     assert_ne!(
@@ -117,4 +121,88 @@ fn the_client_keys_of_the_schema_are_the_ones_the_program_takes() {
     clients["clients"][0]["logo"] = json!("x");
     let out = run(&fake_with_alice(), "other", &clients, &claims);
     assert_eq!(out.status.code(), Some(2));
+}
+
+/// One change to the valid example at a time: the schema refuses exactly what the program refuses.
+#[test]
+fn schema_and_program_accept_the_same_clients() {
+    let (clients, claims) = examples();
+    let gone = Value::String("(removed)".into());
+    let cases: [(&[(&str, Value)], bool); 14] = [
+        (&[], true),
+        (&[("id", gone.clone())], false),
+        (&[("id", json!(""))], false),
+        (&[("name", json!(7))], false),
+        (&[("isGroupRestricted", json!("true"))], false),
+        (&[("isGroupRestricted", json!(true))], false),
+        (
+            &[
+                ("isGroupRestricted", json!(true)),
+                ("allowedUserGroups", json!([])),
+            ],
+            true,
+        ),
+        (
+            &[
+                ("isGroupRestricted", json!(true)),
+                ("allowedUserGroups", json!(["a"])),
+            ],
+            true,
+        ),
+        (
+            &[
+                ("isGroupRestricted", json!(false)),
+                ("allowedUserGroups", json!([])),
+            ],
+            true,
+        ),
+        (
+            &[
+                ("isGroupRestricted", json!(false)),
+                ("allowedUserGroups", json!(["a"])),
+            ],
+            false,
+        ),
+        (&[("allowedUserGroups", json!(["a"]))], false),
+        (&[("allowedUserGroups", json!([]))], true),
+        (&[("allowedUserGroups", json!("a"))], false),
+        (&[("allowedUserGroups", json!([1]))], false),
+    ];
+    for (n, (changes, good)) in cases.iter().enumerate() {
+        let mut document = clients.clone();
+        let client = document["clients"][0].as_object_mut().expect("client");
+        for (key, value) in changes.iter() {
+            if *value == gone {
+                client.remove(*key);
+            } else {
+                client.insert((*key).to_owned(), value.clone());
+            }
+        }
+        assert_eq!(
+            fits("oidc-declaration", &document),
+            *good,
+            "schema, case {n}"
+        );
+        let out = run(&fake_with_alice(), &format!("case{n}"), &document, &claims);
+        assert_eq!(
+            out.status.code() != Some(2),
+            *good,
+            "program, case {n}: {out:?}"
+        );
+    }
+    for (n, absent) in [json!({"id": 1}), json!({"name": null}), json!({"url": "x"})]
+        .into_iter()
+        .enumerate()
+    {
+        let mut document = clients.clone();
+        document["absent"] = json!([absent]);
+        assert!(!fits("oidc-declaration", &document), "schema, absent {n}");
+        let out = run(
+            &fake_with_alice(),
+            &format!("absent{n}"),
+            &document,
+            &claims,
+        );
+        assert_eq!(out.status.code(), Some(2), "program, absent {n}");
+    }
 }

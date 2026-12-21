@@ -2,7 +2,8 @@
 
 Apply the declared OIDC clients and per-user custom claims to Pocket ID,
 then verify and report drift. A Rust rewrite of a shell program (bash +
-jq + curl); same environment contract, same messages, same exit codes.
+jq + curl); same environment contract, same messages, same exit codes,
+stricter where it decides who can sign in (below).
 The client planner is a GET-merge-PUT: a declared field wins when present,
 else the live value is kept; a client that already matches produces no
 write at all. Client secrets and logos are never declared and never
@@ -16,16 +17,25 @@ differ after the apply.
    (`{claim, users: {username: non-empty value}}`) in `DECLARED_DIR`.
    Unknown keys on a client or an `absent` entry are refused (exit 2), so
    a typo or an accidentally declared secret or logo fails closed before
-   any network contact.
+   any network contact. So are a client without a non-empty `id` and `name`, a
+   restricted client (`isGroupRestricted: true`) without `allowedUserGroups`
+   (`[]` means no group), and `allowedUserGroups` that name a group on a client
+   that is not declared restricted.
 2. Waits for Pocket ID (`GET /healthz`, up to 30 tries), then reads the
    live state: every client, group and user (paginated, 100 per page),
-   and the detail of every declared or absent client that exists.
+   and the detail of every declared or absent client that exists. A list
+   without its page counts or with fewer entries than it counts, a user without
+   `customClaims` and a client without one of the fields that are compared were
+   not read: exit 4, nothing is written. A declared client that is restricted
+   live and whose declaration names no groups ends the run here too (exit 2).
 3. **Applies**: creates missing clients (setting their allowed groups
    when restricted), updates clients whose declared fields differ,
    resets a restricted client's allowed groups when they are stale,
    deletes an `absent` client only when the live client with that id
    still has the declared name, and sets each declared per-user custom
-   claim via a whole-set write that keeps every other claim exactly.
+   claim via a whole-set write that keeps every other claim exactly. An update
+   sends the live `backchannelLogoutURL` back, which no declaration names and the
+   server would otherwise clear.
    A failed write prints the `HTTP ...` error and counts as an apply
    problem; the remaining operations still run.
 4. **Verifies** against the live state and prints `APPLY:` problems (a
@@ -33,7 +43,8 @@ differ after the apply.
    exit 1) and `DRIFT:` lines (live but not declared: an undeclared
    client, a group without an LDAP origin, a user without one that is
    neither in `localUsers` nor the static API user, a user holding the
-   declared claim key without a declaration; exit 3 in
+   declared claim key without a declaration, a user holding any other claim
+   (it is kept); exit 3 in
    `DRIFT_MODE=fatal`, 0 in `report`), then the
    `declared: ... clients; live: ...` line and
    `result: apply-problems=N drift=M mode=...`.
@@ -68,7 +79,8 @@ Test-only (unset in production): `POCKETDECL_HEALTH_TRIES`,
 0 ok (drift tolerated in report mode) · 1 apply problems (a problem line,
 a failed write, a lost logo or secret list), a dry run with problems, or
 a required variable missing · 2 usage errors (bad declaration, unknown
-client key, bad `DRIFT_MODE`/`DRY_RUN`) · 3 drift in fatal mode ·
+client key, a restricted client without `allowedUserGroups`, bad
+`DRIFT_MODE`/`DRY_RUN`) · 3 drift in fatal mode ·
 4 protocol failures (Pocket ID unreachable, reading the live state
 failed, the CA file unreadable).
 
@@ -97,8 +109,19 @@ only (after 1 or 2 it is as it was):
 | 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
 | 2 | bad input |
 
+## Before the first run
+
+A declaration that names the groups of every restricted client gives the same
+result as before against a server that holds what is declared. A run that was
+green with the shell program turns red (exit 3 in `fatal` mode) where a user
+holds a claim other than the declared one.
+
 ## Differences from the shell program
 
+- The rules of items 1 to 4 above on what is refused, what counts as read,
+  `backchannelLogoutURL` and other claims: the shell took a missing answer for an
+  empty one, let a restricted client without `allowedUserGroups` lose its groups
+  and ignored groups on an unrestricted client.
 - `POCKET_ID_URL` and `DECLARED_DIR` have no default (the shell had the
   deployment's values); the caller passes them.
 - `CA_FILE` empty selects the platform verifier (system roots) instead of

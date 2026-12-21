@@ -145,24 +145,37 @@ impl Client {
         self.call("DELETE", path, None)
     }
 
-    /// Every page of a paginated list, concatenated `.data` in page order,
-    /// mirroring the shell's `list()`.
+    /// Every page of a paginated list, concatenated `.data` in page order.
+    /// An answer without its list or its counts, and fewer entries than the
+    /// server counts, are a failed read: an unread list is never an empty one.
     pub fn list(&self, path: &str) -> Result<Vec<Value>, String> {
         let mut out: Vec<Value> = Vec::new();
         let mut page: u64 = 1;
         let mut pages: u64 = 1;
+        let mut total: u64 = 0;
         while page <= pages {
             let p = format!("{path}?pagination%5Blimit%5D=100&pagination%5Bpage%5D={page}");
             let v = self.get(&p)?;
-            pages = v
-                .get("pagination")
-                .and_then(|pg| pg.get("totalPages"))
-                .and_then(Value::as_u64)
-                .unwrap_or(1);
-            if let Some(data) = v.get("data").and_then(Value::as_array) {
-                out.extend(data.iter().cloned());
+            let unread = || format!("GET {path}: the answer is not a page of a list");
+            let count = |key: &str| {
+                v.get("pagination")
+                    .and_then(|pg| pg.get(key))
+                    .and_then(Value::as_u64)
+            };
+            pages = count("totalPages").ok_or_else(unread)?;
+            total = count("totalItems").ok_or_else(unread)?;
+            match v.get("data") {
+                Some(Value::Array(data)) => out.extend(data.iter().cloned()),
+                Some(Value::Null) if total == 0 => {}
+                _ => return Err(unread()),
             }
             page += 1;
+        }
+        if (out.len() as u64) < total {
+            return Err(format!(
+                "GET {path}: {} of {total} entries were answered",
+                out.len()
+            ));
         }
         Ok(out)
     }

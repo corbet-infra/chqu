@@ -71,6 +71,9 @@ fn load_clients(dir: &Path) -> Result<Declaration, String> {
             .ok_or_else(|| CLIENTS_MSG.to_owned())
     };
     let clients = get_array("clients")?;
+    for c in &clients {
+        check_client(c)?;
+    }
     let absent = get_array("absent")?;
     let local_users = get_array("localUsers")?;
     for c in &clients {
@@ -93,6 +96,11 @@ fn load_clients(dir: &Path) -> Result<Declaration, String> {
                     "oidc-clients.json: unknown key {k} on an absent entry"
                 ));
             }
+            if !o[k].is_string() {
+                return Err(format!(
+                    "oidc-clients.json: {k} of an absent entry must be a string"
+                ));
+            }
         }
     }
     Ok(Declaration {
@@ -100,6 +108,38 @@ fn load_clients(dir: &Path) -> Result<Declaration, String> {
         absent,
         local_users,
     })
+}
+
+/// The id and the name, and everything that says who may sign in: a restricted client names its groups
+/// (`[]` is none), and groups are named only for a restricted client.
+fn check_client(client: &Value) -> Result<(), String> {
+    let Some(o) = client.as_object() else {
+        return Ok(()); // refused below with its own message
+    };
+    let text = |k: &str| o.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+    let (Some(id), Some(_)) = (text("id"), text("name")) else {
+        return Err("oidc-clients.json: each client needs an id and a name".to_owned());
+    };
+    let refuse = |what: &str| Err(format!("oidc-clients.json: client {id} {what}"));
+    let restricted = match o.get("isGroupRestricted") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return refuse("has an isGroupRestricted that is not true or false"),
+    };
+    match o.get("allowedUserGroups") {
+        None if restricted => {
+            refuse("is restricted and does not name allowedUserGroups ([] for no group)")
+        }
+        None => Ok(()),
+        Some(Value::Array(groups)) if groups.iter().all(Value::is_string) => {
+            if restricted || groups.is_empty() {
+                Ok(())
+            } else {
+                refuse("names allowedUserGroups without isGroupRestricted true")
+            }
+        }
+        Some(_) => refuse("has allowedUserGroups that are not a list of group names"),
+    }
 }
 
 fn load_claims(dir: &Path) -> Result<ClaimsDeclaration, String> {

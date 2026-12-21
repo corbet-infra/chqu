@@ -330,10 +330,17 @@ pub fn plan_clients(decl: &Declaration, live: &LiveState) -> Vec<PlanOp> {
                         fields.push(f.to_string());
                     }
                 }
+                let mut sent = put_body(&body);
+                // Not a key of the declaration, and the server clears what an
+                // update leaves out: the live value goes back with it.
+                if let (Some(o), Some(url)) = (sent.as_object_mut(), lv.get("backchannelLogoutURL"))
+                {
+                    o.insert("backchannelLogoutURL".to_owned(), url.clone());
+                }
                 ops.push(PlanOp::Update {
                     id: id.clone(),
                     name: name.clone(),
-                    body: put_body(&body),
+                    body: sent,
                     fields,
                 });
             }
@@ -374,6 +381,20 @@ pub fn plan_clients(decl: &Declaration, live: &LiveState) -> Vec<PlanOp> {
         }
     }
     ops
+}
+
+/// The first declared client that is restricted live, is not declared open
+/// or restricted, and names no groups.
+pub fn unnamed_restriction(decl: &Declaration, live: &LiveState) -> Option<String> {
+    decl.clients
+        .iter()
+        .filter(|c| c.get("isGroupRestricted").is_none() && c.get("allowedUserGroups").is_none())
+        .map(|c| str_field(c, "id"))
+        .find(|id| {
+            live.detail
+                .get(id)
+                .is_some_and(|l| l.get("isGroupRestricted") == Some(&Value::Bool(true)))
+        })
 }
 
 /// The guard snapshot: for every declared client id present live, its

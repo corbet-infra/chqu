@@ -186,6 +186,14 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         live.clients.len(),
         live.groups.len()
     );
+    // A client that is restricted only in Pocket ID would lose its groups to
+    // a declaration that names none: stop before anything is written.
+    if let Some(id) = plan::unnamed_restriction(&decl, &live) {
+        return Err(RunError::Exit(
+            2,
+            format!("oidc-clients.json: client {id} is restricted in Pocket ID and the declaration does not name allowedUserGroups ([] for no group)"),
+        ));
+    }
     let guard_before = plan::guard_snapshot(&decl, &live);
     let client_plan = plan::plan_clients(&decl, &live);
     let claim_plan = claims::plan_claims(&declc, &live);

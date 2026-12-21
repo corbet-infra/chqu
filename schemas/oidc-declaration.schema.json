@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "The wanted OIDC clients (oidc-clients.json)",
-  "description": "chqu/pocketdecl/src/declared.rs: sixteen client keys, anything else is refused.",
+  "description": "chqu/pocketdecl/src/declared.rs: sixteen client keys, anything else is refused. A restricted client names its groups ([] is none) and only a restricted client names groups.",
   "type": "object",
   "properties": {
     "clients": {
@@ -9,8 +9,14 @@
       "items": {
         "type": "object",
         "properties": {
-          "id": {},
-          "name": {},
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
           "description": {},
           "launchURL": {},
           "callbackURLs": {},
@@ -20,17 +26,65 @@
           "requiresReauthentication": {},
           "requiresPushedAuthorizationRequests": {},
           "skipConsent": {},
-          "isGroupRestricted": {},
+          "isGroupRestricted": {
+            "type": "boolean"
+          },
           "accessTokenDurationMinutes": {},
           "refreshTokenDurationMinutes": {},
           "federatedIdentities": {},
-          "allowedUserGroups": {}
+          "allowedUserGroups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
         "required": [
           "id",
           "name"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "isGroupRestricted"
+              ],
+              "properties": {
+                "isGroupRestricted": {
+                  "const": true
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "allowedUserGroups"
+              ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "allowedUserGroups"
+              ],
+              "properties": {
+                "allowedUserGroups": {
+                  "minItems": 1
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "isGroupRestricted"
+              ],
+              "properties": {
+                "isGroupRestricted": {
+                  "const": true
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "absent": {

@@ -157,5 +157,24 @@ fn undeclared(
             );
         }
     }
+    // Claims of another key stay as they are (the whole-set update keeps
+    // them); the declaration does not name them, so they are reported.
+    for u in &live.users {
+        let username = interp(u.get("username"));
+        for claim in u
+            .get("customClaims")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let key = interp(claim.get("key"));
+            if key != declc.claim {
+                out.insert(
+                    format!("DRIFT: user {username} holds the claim {key}, which is not declared"),
+                    format!("user/{username}/claim/{key}"),
+                );
+            }
+        }
+    }
     out
 }
