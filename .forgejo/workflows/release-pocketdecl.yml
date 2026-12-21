@@ -5,11 +5,11 @@
 # Steps that run the repository's code hold no credential; the other steps hold the job token and run only our own binary (see docs/pipeline.md).
 # The last job holds no key and only starts the host unit `release-publish@<commit>`; what this run builds before it is the CI check,
 # and the unit, which holds the keys, verifies the commit itself (signed by an allowed key, on main, CI green) and publishes the channels.
-name: release
+name: release-pocketdecl
 on:
   workflow_dispatch:
 concurrency:
-  group: ccid-release-${{ github.ref }}
+  group: ccid-release-pocketdecl-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   preflight:
@@ -71,12 +71,14 @@ jobs:
             { [ -n "$revision" ] && [ "$revision" != null ]; } || { echo "no $name release is selected (channel unreachable or without a $name entry, and no pinned revision)" >&2; exit 2; }
             { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision: refusing to run an unverified binary" >&2; exit 2; }
             tool="$root/$name/$revision/$triple/$name"
-            if [ ! -x "$tool" ]; then
+            # A cached copy whose digest has moved on (the release re-published under the same revision) is fetched again, not fatal: the download is verified as usual and renamed over it atomically below, so a fresh mismatch still refuses. Without a package base the check further down refuses it as before.
+            if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
               # Not provisioned: fetch by hash into the tool root, or into the runner's own cache when the root is read-only.
               mkdir -p "$root/$name/$revision/$triple" 2>/dev/null && [ -w "$root/$name/$revision/$triple" ] || tool="$state/tools/$name/$revision/$triple/$name"
               tool_dir=$(dirname "$tool"); mkdir -p "$tool_dir"
-              if [ ! -x "$tool" ]; then
+              if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
                 [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
+                # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
                 part=$(mktemp "$tool.XXXXXX")
                 curl -q --fail --silent --show-error --location "$base/$revision/$name-$triple" --output "$part"
                 [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
@@ -126,7 +128,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release preflight --repo . --program 'lldapdecl'
+          "$CIDR_BIN" release preflight --repo . --program 'pocketdecl'
   build:
     needs: [preflight]
     runs-on: linux
@@ -186,12 +188,14 @@ jobs:
             { [ -n "$revision" ] && [ "$revision" != null ]; } || { echo "no $name release is selected (channel unreachable or without a $name entry, and no pinned revision)" >&2; exit 2; }
             { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision: refusing to run an unverified binary" >&2; exit 2; }
             tool="$root/$name/$revision/$triple/$name"
-            if [ ! -x "$tool" ]; then
+            # A cached copy whose digest has moved on (the release re-published under the same revision) is fetched again, not fatal: the download is verified as usual and renamed over it atomically below, so a fresh mismatch still refuses. Without a package base the check further down refuses it as before.
+            if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
               # Not provisioned: fetch by hash into the tool root, or into the runner's own cache when the root is read-only.
               mkdir -p "$root/$name/$revision/$triple" 2>/dev/null && [ -w "$root/$name/$revision/$triple" ] || tool="$state/tools/$name/$revision/$triple/$name"
               tool_dir=$(dirname "$tool"); mkdir -p "$tool_dir"
-              if [ ! -x "$tool" ]; then
+              if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
                 [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
+                # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
                 part=$(mktemp "$tool.XXXXXX")
                 curl -q --fail --silent --show-error --location "$base/$revision/$name-$triple" --output "$part"
                 [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
@@ -249,7 +253,7 @@ jobs:
               *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*|*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]*|*[Aa][Pp][Ii]_[Kk][Ee][Yy]*) unset "$name" ;;
             esac
           done
-          exec "$CIDR_BIN" release build --repo . --program 'lldapdecl' --out "$RUNNER_TEMP/build"
+          exec "$CIDR_BIN" release build --repo . --program 'pocketdecl' --out "$RUNNER_TEMP/build"
       # ccid-role: fetch
       - name: Hand over the build
         uses: actions/upload-artifact@v3
@@ -320,12 +324,14 @@ jobs:
             { [ -n "$revision" ] && [ "$revision" != null ]; } || { echo "no $name release is selected (channel unreachable or without a $name entry, and no pinned revision)" >&2; exit 2; }
             { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision: refusing to run an unverified binary" >&2; exit 2; }
             tool="$root/$name/$revision/$triple/$name"
-            if [ ! -x "$tool" ]; then
+            # A cached copy whose digest has moved on (the release re-published under the same revision) is fetched again, not fatal: the download is verified as usual and renamed over it atomically below, so a fresh mismatch still refuses. Without a package base the check further down refuses it as before.
+            if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
               # Not provisioned: fetch by hash into the tool root, or into the runner's own cache when the root is read-only.
               mkdir -p "$root/$name/$revision/$triple" 2>/dev/null && [ -w "$root/$name/$revision/$triple" ] || tool="$state/tools/$name/$revision/$triple/$name"
               tool_dir=$(dirname "$tool"); mkdir -p "$tool_dir"
-              if [ ! -x "$tool" ]; then
+              if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
                 [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
+                # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
                 part=$(mktemp "$tool.XXXXXX")
                 curl -q --fail --silent --show-error --location "$base/$revision/$name-$triple" --output "$part"
                 [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
@@ -382,7 +388,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release upload --repo . --program 'lldapdecl' --from "$RUNNER_TEMP/build"
+          "$CIDR_BIN" release upload --repo . --program 'pocketdecl' --from "$RUNNER_TEMP/build"
   promote:
     needs: [upload]
     if: ${{ !cancelled() && needs.upload.result == 'success' && github.ref == 'refs/heads/main' }}
@@ -443,12 +449,14 @@ jobs:
             { [ -n "$revision" ] && [ "$revision" != null ]; } || { echo "no $name release is selected (channel unreachable or without a $name entry, and no pinned revision)" >&2; exit 2; }
             { [ -n "$sha256" ] && [ "$sha256" != null ]; } || { echo "the channel names no sha256 for $name $revision: refusing to run an unverified binary" >&2; exit 2; }
             tool="$root/$name/$revision/$triple/$name"
-            if [ ! -x "$tool" ]; then
+            # A cached copy whose digest has moved on (the release re-published under the same revision) is fetched again, not fatal: the download is verified as usual and renamed over it atomically below, so a fresh mismatch still refuses. Without a package base the check further down refuses it as before.
+            if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
               # Not provisioned: fetch by hash into the tool root, or into the runner's own cache when the root is read-only.
               mkdir -p "$root/$name/$revision/$triple" 2>/dev/null && [ -w "$root/$name/$revision/$triple" ] || tool="$state/tools/$name/$revision/$triple/$name"
               tool_dir=$(dirname "$tool"); mkdir -p "$tool_dir"
-              if [ ! -x "$tool" ]; then
+              if [ ! -x "$tool" ] || { [ "$(sha256_of "$tool")" != "$sha256" ] && [ -n "$base" ]; }; then
                 [ -n "$base" ] || { echo "$name $revision is not provisioned and the runner names no package base to fetch it from" >&2; exit 2; }
+                # mv -f below replaces even a 0555 stale copy atomically; removing it first would open a window where a concurrent job fails its digest check.
                 part=$(mktemp "$tool.XXXXXX")
                 curl -q --fail --silent --show-error --location "$base/$revision/$name-$triple" --output "$part"
                 [ "$(sha256_of "$part")" = "$sha256" ] || { rm -f "$part"; echo "$name $revision from $base does not match sha256 $sha256" >&2; exit 2; }
@@ -498,7 +506,7 @@ jobs:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release stage --repo . --program 'lldapdecl' --work "$RUNNER_TEMP/promote"
+          "$CIDR_BIN" release stage --repo . --program 'pocketdecl' --work "$RUNNER_TEMP/promote"
       # ccid-role: code
       - name: Seal
         run: |
@@ -509,14 +517,14 @@ jobs:
               *[Tt][Oo][Kk][Ee][Nn]*|*[Ss][Ee][Cc][Rr][Ee][Tt]*|*[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]*|*[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll]*|*[Pp][Rr][Ii][Vv][Aa][Tt][Ee]_[Kk][Ee][Yy]*|*[Aa][Pp][Ii]_[Kk][Ee][Yy]*) unset "$name" ;;
             esac
           done
-          exec "$CIDR_BIN" release seal --repo . --program 'lldapdecl' --work "$RUNNER_TEMP/promote"
+          exec "$CIDR_BIN" release seal --repo . --program 'pocketdecl' --work "$RUNNER_TEMP/promote"
       # ccid-role: holder
       - name: Promote
         env:
           CIDR_FORGE_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          "$CIDR_BIN" release promote --repo . --program 'lldapdecl' --work "$RUNNER_TEMP/promote"
+          "$CIDR_BIN" release promote --repo . --program 'pocketdecl' --work "$RUNNER_TEMP/promote"
   handoff:
     needs: [upload, promote]
     if: ${{ !cancelled() && needs.promote.result == 'success' && github.ref == 'refs/heads/main' }}
