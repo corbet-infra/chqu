@@ -95,6 +95,8 @@ pub struct State {
     /// Test hook: every `updateUser` mutation clears the user's avatar, as an
     /// upstream update that is not handed the avatar would.
     pub drop_avatar_on_update: bool,
+    /// Test hook: a server that empties the name fields an `updateUser` does not name (LLDAP 0.6.3 keeps them).
+    pub blank_omitted_on_update: bool,
 }
 
 impl State {
@@ -826,7 +828,19 @@ fn graphql(st: &mut State, body: &Value) -> Value {
             return errors(&e);
         }
         let drop_avatar = st.drop_avatar_on_update;
+        let blank_omitted = st.blank_omitted_on_update;
         let u = st.users.get_mut(&id).expect("present");
+        if blank_omitted {
+            for (field, value) in [
+                ("displayName", &mut u.display_name),
+                ("firstName", &mut u.first_name),
+                ("lastName", &mut u.last_name),
+            ] {
+                if user.get(field).is_none() {
+                    value.clear();
+                }
+            }
+        }
         set_fields(u, &user);
         if drop_avatar {
             u.avatar = None;

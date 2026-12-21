@@ -84,6 +84,7 @@ pub struct Findings {
     implied: BTreeMap<String, Drift>,
     live_groups: BTreeSet<String>,
     emptied: Vec<String>,
+    kept: Undeclared,
     users: usize,
     groups: usize,
 }
@@ -120,6 +121,19 @@ impl Findings {
         &self.emptied
     }
 
+    /// Whether a run writes this object: it differs, comes with a new object, or (without a prune, which removes it
+    /// itself) is declared as an empty list over a value.
+    pub fn writes(&self, object: &str, pruning: bool) -> bool {
+        self.implied.contains_key(object)
+            || self.starting("APPLY:").any(|(_, d)| d.object == object)
+            || (!pruning && self.emptied.iter().any(|o| o == object))
+    }
+
+    /// The values declared users hold in standard fields that the declaration does not name.
+    pub fn undeclared_fields(&self) -> &Undeclared {
+        &self.kept
+    }
+
     /// The `declared: ...; live: ...` line.
     pub fn counts(&self, decl: &Declaration) -> String {
         format!(
@@ -149,6 +163,9 @@ impl Findings {
     }
 }
 
+/// `(user, field)` to the live value of a standard field the declaration does not name. Held in memory only.
+pub type Undeclared = BTreeMap<(String, &'static str), String>;
+
 pub struct Outcome {
     pub apply_problems: usize,
     pub drift: usize,
@@ -162,6 +179,7 @@ pub fn compare(
     client: &Client,
     decl: &Declaration,
     avatars_before: &BTreeMap<String, Vec<u8>>,
+    fields_before: &Undeclared,
 ) -> Result<Findings, RunError> {
     let live = client
         .gql_query(Q_VERIFY)
@@ -262,6 +280,9 @@ pub fn compare(
             }
             let live_value = l.get(f).and_then(Value::as_str);
             if declared.is_none_or(Value::is_null) && live_value.is_some_and(|v| !v.is_empty()) {
+                findings
+                    .kept
+                    .insert((id.clone(), f), live_value.unwrap_or_default().to_owned());
                 findings.foreign(
                     format!("DRIFT: user {id} has {f} in LLDAP but it is not declared"),
                     format!("user/{id}/{f}"),
@@ -318,6 +339,19 @@ pub fn compare(
                 findings.apply(
                     format!("APPLY: user {id} lost or changed their avatar"),
                     format!("user/{id}/avatar"),
+                    Action::Update,
+                );
+            }
+        }
+    }
+
+    // A field the declaration does not name is left as it was.
+    for ((id, f), before) in fields_before {
+        if let Some(l) = lu.get(id) {
+            if l.get(*f).and_then(Value::as_str) != Some(before.as_str()) {
+                findings.apply(
+                    format!("APPLY: user {id} lost or changed their undeclared field {f}"),
+                    format!("user/{id}/{f}"),
                     Action::Update,
                 );
             }
@@ -526,8 +560,9 @@ pub fn verify(
     client: &Client,
     decl: &Declaration,
     avatars_before: &BTreeMap<String, Vec<u8>>,
+    fields_before: &Undeclared,
 ) -> Result<Outcome, RunError> {
-    let findings = compare(client, decl, avatars_before)?;
+    let findings = compare(client, decl, avatars_before, fields_before)?;
     let apply_problems = findings.starting("APPLY:").count();
     let foreign: Vec<Drift> = findings
         .starting("DRIFT:")

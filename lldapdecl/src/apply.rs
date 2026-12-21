@@ -1,22 +1,21 @@
-//! The additive apply: the upstream `bootstrap.sh` (lldap v0.6.3) replayed
-//! mutation for mutation, in its order, with `DO_CLEANUP=false`.
+//! The additive apply: the order of the upstream `bootstrap.sh` (lldap v0.6.3), with `DO_CLEANUP=false`.
 //!
 //! Order (the upstream `main`): all group schema attributes, all user schema
-//! attributes, then the groups (each created if missing, then its custom
-//! attributes set), then the users (each created or updated from its declared
-//! fields with the live avatar carried over, then its custom attributes set,
-//! then its declared memberships added). Nothing is ever deleted here: no
-//! user, group or membership removal exists in this path.
+//! attributes, then the groups (each created if missing, then the custom
+//! attributes that differ set), then the users (each created if missing or
+//! updated when a declared field differs, then the custom attributes that
+//! differ set, then its missing memberships added). What does not differ is
+//! not written (the upstream sent its update mutations whatever the state),
+//! and nothing is ever deleted here.
 //!
 //! Lines the upstream script printed while applying are not reproduced: the
 //! byte-equal proof begins at `=== verify ===` (see the crate README).
-
-use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
 
 use crate::client::Client;
 use crate::declared::{file_order, Declaration};
+use crate::verify::Findings;
 use crate::{RunError, PROTOCOL_EXIT};
 
 const Q_LIST_USERS: &str =
@@ -57,6 +56,8 @@ pub const USER_STANDARD: &[&str] = &[
     "gravatar_avatar",
     "weserv_avatar",
 ];
+/// The standard fields of a user that a run sets.
+pub const USER_FIELDS: [&str; 4] = ["email", "displayName", "firstName", "lastName"];
 /// On a group object only `name` is standard.
 pub const GROUP_STANDARD: &[&str] = &["name"];
 
@@ -141,6 +142,17 @@ fn raw_field(o: &Value, field: &str) -> String {
         Some(Value::Bool(b)) => b.to_string(),
         Some(v) => v.to_string(),
     }
+}
+
+/// Of the custom attributes of one object, those a run has to send.
+fn differing(attrs: Vec<Value>, object: &str, findings: &Findings, pruning: bool) -> Vec<Value> {
+    attrs
+        .into_iter()
+        .filter(|a| {
+            let name = a.get("name").and_then(Value::as_str).unwrap_or_default();
+            findings.writes(&format!("{object}/attribute/{name}"), pruning)
+        })
+        .collect()
 }
 
 /// The custom attributes of one declared object, in jq `keys` order (sorted),
@@ -275,29 +287,13 @@ fn jo_bool(o: &Value, field: &str) -> Value {
     }
 }
 
-/// The avatar base64 for one user mutation, passed through jo's `-s` rule:
-/// `avatar=%file` means the base64 of the file, `avatar=null` with `-s` is
-/// the empty string "". Returns the JSON string value.
-fn avatar_value(bytes: Option<&[u8]>) -> String {
-    match bytes {
-        Some(b) => base64_encode(b),
-        None => String::new(),
-    }
-}
-
-fn base64_encode(data: &[u8]) -> String {
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD.encode(data)
-}
-
-/// The whole additive apply. `avatars` maps a user id to the base64 the shell
-/// read before the apply and handed over as `avatar_file` (the decoded bytes
-/// re-encoded by jo). `get_avatar` returns the bytes to send for a declared
-/// user, or None for the empty string.
+/// The whole additive apply. `findings` is the comparison made before it: an object that does not differ is not
+/// written, so a run with nothing to change sends no mutation.
 pub fn apply(
     client: &Client,
     decl: &Declaration,
-    avatars: &BTreeMap<String, Vec<u8>>,
+    findings: &Findings,
+    pruning: bool,
 ) -> Result<(), RunError> {
     // --- group schemas, then user schemas (file order within each file) ---
     for attr in &decl.group_schema {
@@ -319,6 +315,7 @@ pub fn apply(
         }
         let attrs = custom_attributes(g, GROUP_STANDARD)
             .map_err(|e| RunError::Exit(2, format!("group {name}: {e}")))?;
+        let attrs = differing(attrs, &format!("group/{name}"), findings, pruning);
         if !attrs.is_empty() {
             let groups = get_group_list(client)?;
             if let Some(id) = group_id(&groups, &name) {
@@ -332,26 +329,27 @@ pub fn apply(
     for u in &file_order(&decl.users, "id") {
         let id = raw_field(u, "id");
         let exists = user_exists(client, &id)?;
-        let avatar = avatars.get(&id).map(|b| b.as_slice());
-        let mut user_vars = user_mutation_vars(u, avatar);
-        if exists {
-            keep_undeclared(u, &mut user_vars);
-            let _ = gql(
-                client,
-                M_UPDATE_USER,
-                "UpdateUser",
-                json!({"user": user_vars}),
-            );
-        } else {
+        let changed = USER_FIELDS
+            .iter()
+            .any(|f| findings.writes(&format!("user/{id}/{f}"), pruning));
+        if !exists {
             let _ = gql(
                 client,
                 M_CREATE_USER,
                 "CreateUser",
-                json!({"user": user_vars}),
+                json!({"user": user_mutation_vars(u)}),
+            );
+        } else if changed {
+            let _ = gql(
+                client,
+                M_UPDATE_USER,
+                "UpdateUser",
+                json!({"user": user_mutation_vars(u)}),
             );
         }
         let attrs = custom_attributes(u, USER_STANDARD)
             .map_err(|e| RunError::Exit(2, format!("user {id}: {e}")))?;
+        let attrs = differing(attrs, &format!("user/{id}"), findings, pruning);
         if !attrs.is_empty() {
             let _ = gql(
                 client,
@@ -402,38 +400,17 @@ pub fn apply(
     Ok(())
 }
 
-/// An update leaves what it does not name, so a field the declaration does not
-/// name is left out of it and the live value stays.
-fn keep_undeclared(u: &Value, vars: &mut Value) {
-    if let Some(vars) = vars.as_object_mut() {
-        for field in ["email", "displayName", "firstName", "lastName"] {
-            if u.get(field).is_none_or(Value::is_null) {
-                vars.remove(field);
-            }
+/// The variables of a create or update user mutation: the id and the declared fields. A field the declaration does not
+/// name is left out, never sent empty, and so is the avatar: LLDAP keeps what an update does not name.
+fn user_mutation_vars(u: &Value) -> Value {
+    let mut vars = Map::new();
+    vars.insert("id".into(), json!(raw_field(u, "id")));
+    for field in USER_FIELDS {
+        if let Some(v) = u.get(field).filter(|v| !v.is_null()) {
+            vars.insert(field.into(), json!(tostring(v)));
         }
     }
-}
-
-/// The variables of a create/update user mutation, through jo's `-s` rule:
-/// every field is `-s` (a string; the literal text "null" for a missing one
-/// stays the empty string under `-s`), and `avatar` is `-s avatar=%file`
-/// (base64 of the bytes) or `-s avatar=null` (the empty string).
-fn user_mutation_vars(u: &Value, avatar: Option<&[u8]>) -> Value {
-    let s = |field: &str| -> String {
-        match u.get(field) {
-            None | Some(Value::Null) => String::new(),
-            Some(Value::String(v)) => v.clone(),
-            Some(v) => v.to_string(),
-        }
-    };
-    json!({
-        "id": s("id"),
-        "email": s("email"),
-        "displayName": s("displayName"),
-        "firstName": s("firstName"),
-        "lastName": s("lastName"),
-        "avatar": avatar_value(avatar),
-    })
+    Value::Object(vars)
 }
 
 #[cfg(test)]

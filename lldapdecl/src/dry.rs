@@ -2,6 +2,7 @@
 //! printed.
 
 use driftreport::{Action, Drift};
+use serde_json::Value;
 
 use crate::apply::{custom_attributes, GROUP_STANDARD, USER_STANDARD};
 use crate::client::Client;
@@ -61,6 +62,20 @@ pub fn plan(
             ["group-attribute", name] => format!("create group attribute {name}"),
             ["group", group] => format!("create group {group}"),
             ["group", group, "attribute", name] => format!("set group {group} attribute {name}"),
+            // LLDAP refuses a new user without one
+            ["user", id]
+                if decl
+                    .users_by_id()
+                    .get(id)
+                    .and_then(|u| u.get("email"))
+                    .and_then(Value::as_str)
+                    .is_none_or(str::is_empty) =>
+            {
+                plan.problems.push(format!(
+                    "APPLY: user {id} is to be created and declares no email, which LLDAP requires"
+                ));
+                continue;
+            }
             ["user", id] => format!("create user {id}"),
             ["user", id, "attribute", name] => format!("set user {id} attribute {name}"),
             ["user", id, "group", group] => format!("add user {id} to group {group}"),

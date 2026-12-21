@@ -40,6 +40,7 @@ fn run(fake: &fake::Fake, dir: &Path, env: &[(&str, &str)]) -> Output {
     cmd.env("LLDAP_URL", fake.url())
         .env("LLDAP_CA_FILE", dir.join("ca.crt"))
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DRY_RUN", "0")
         .env("DECLARED_DIR", dir)
         .env("LLDAPDECL_HEALTH_TRIES", "2")
         .env("LLDAPDECL_HEALTH_DELAY_MS", "10");
@@ -283,6 +284,7 @@ fn a_dry_run_names_what_it_would_change_and_writes_nothing() {
         .env("LLDAP_URL", fake.url())
         .env("LLDAP_CA_FILE", dir.join("ca.crt"))
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DRY_RUN", "0")
         .env("DECLARED_DIR", &dir)
         .env("DRY_RUN", "1")
         .output()
@@ -418,6 +420,7 @@ fn a_dry_run_names_what_a_new_user_and_group_get() {
             .env("LLDAP_URL", fake.url())
             .env("LLDAP_CA_FILE", dir.join("ca.crt"))
             .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+            .env("DRY_RUN", "0")
             .env("DECLARED_DIR", &dir);
         for (k, v) in env {
             cmd.env(k, v);
@@ -478,4 +481,91 @@ fn a_dry_run_fails_a_new_user_in_a_group_that_is_neither_live_nor_declared() {
     // as the run that writes does
     let out = run(&fake, &dir, &[]);
     assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+}
+
+/// The variables of every user mutation the program sent.
+fn user_mutations(fake: &fake::Fake) -> Vec<Value> {
+    fake.requests()
+        .iter()
+        .filter(|r| {
+            let q = r.body["query"].to_string();
+            q.contains("mutation CreateUser(") || q.contains("mutation UpdateUser(")
+        })
+        .map(|r| r.body["variables"]["user"].clone())
+        .collect()
+}
+
+/// A server that empties what an update does not name: a user without a change is not written, and one that is
+/// written and loses an undeclared name fails the run.
+#[test]
+fn an_undeclared_name_is_neither_sent_nor_lost_unnoticed() {
+    let named = || {
+        let mut st = applied();
+        st.blank_omitted_on_update = true;
+        let anna = st.users.get_mut("anna").unwrap();
+        anna.first_name = "Set".into();
+        anna.last_name = "ByHand".into();
+        anna.avatar = Some(b"fake-jpeg-bytes".to_vec());
+        st
+    };
+    let fake = fake::Fake::start(named());
+    let out = run(&fake, &tmpdir("keep-same", &declaration()), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert_eq!(user_mutations(&fake), Vec::<Value>::new());
+
+    let mut st = named();
+    st.users.get_mut("anna").unwrap().display_name = "Anna Old".into();
+    let fake = fake::Fake::start(st);
+    let out = run(&fake, &tmpdir("keep-update", &declaration()), &[]);
+    assert_eq!(
+        user_mutations(&fake),
+        [json!({"id":"anna","email":"anna@example.org","displayName":"Anna Example"})]
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    for field in ["firstName", "lastName"] {
+        let line = format!("APPLY: user anna lost or changed their undeclared field {field}");
+        assert!(text(&out).contains(&line), "{}", text(&out));
+    }
+    assert!(!text(&out).contains("ByHand"), "no value is printed");
+}
+
+/// A variable that is lost or misspelt never makes a run that writes.
+#[test]
+fn a_run_without_dry_run_0_or_1_is_refused_before_any_request() {
+    let fake = fake::Fake::start(fake::State::empty());
+    let dir = tmpdir("dry-unset", &declaration());
+    for value in [None, Some(""), Some("true"), Some("01")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_lldapdecl"));
+        cmd.env_clear()
+            .env("LLDAP_URL", fake.url())
+            .env("LLDAP_CA_FILE", dir.join("ca.crt"))
+            .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+            .env("DECLARED_DIR", &dir)
+            .env("DRYRUN", "1");
+        if let Some(v) = value {
+            cmd.env("DRY_RUN", v);
+        }
+        let out = cmd.output().expect("run lldapdecl");
+        assert_eq!(out.status.code(), Some(2), "{value:?} {}", text(&out));
+        assert!(text(&out).contains("DRY_RUN must be given as 0 or 1"));
+    }
+    assert!(fake.requests().is_empty());
+}
+
+#[test]
+fn a_dry_run_fails_a_new_user_without_an_email() {
+    let mut declared = declaration();
+    declared[0]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"cleo","displayName":"Cleo Example","groups":[]}));
+    let fake = fake::Fake::start(applied());
+    let out = run(&fake, &tmpdir("no-email", &declared), &[("DRY_RUN", "1")]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out));
+    assert!(
+        text(&out).contains("APPLY: user cleo is to be created and declares no email"),
+        "{}",
+        text(&out)
+    );
+    assert!(fake.write_requests().is_empty());
 }

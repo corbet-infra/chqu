@@ -34,6 +34,7 @@ fn run(url: &str, dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env("LLDAP_URL", url)
         .env("LLDAP_CA_FILE", dir.join("ca.crt"))
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DRY_RUN", "0")
         .env("DECLARED_DIR", dir)
         .env("LLDAPDECL_HEALTH_TRIES", "2")
         .env("LLDAPDECL_HEALTH_DELAY_MS", "10");

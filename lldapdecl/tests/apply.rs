@@ -2,9 +2,8 @@
 //! declarations only (invented people and groups under example.org). The
 //! byte-equal proof against the old shell program is a scratch script, not
 //! committed; these tests pin the new tool's own contract: exit codes,
-//! verify lines, avatar carry-over, prune, and that an equal directory is
-//! left unchanged (the upstream script still sends its unconditional update
-//! mutations, so "unchanged" is about the final state, not zero writes).
+//! verify lines, avatars left in place, prune, and that nothing is written
+//! to an equal directory.
 
 #[path = "fake.rs"]
 mod fake;
@@ -86,6 +85,7 @@ fn run_url(url: &str, decl_dir: &Path, extra: &[(&str, &str)]) -> Output {
         .env("LLDAP_CA_FILE", ca_file(decl_dir))
         .env("LLDAP_ADMIN_USERNAME", "admin")
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DRY_RUN", "0")
         .env("DECLARED_DIR", decl_dir)
         .env("LLDAPDECL_HEALTH_TRIES", "3")
         .env("LLDAPDECL_HEALTH_DELAY_MS", "10");
@@ -132,27 +132,19 @@ fn creates_from_empty_then_changes_nothing() {
         .collect();
     assert_eq!(groups, vec!["app_user", "commons"]);
 
-    // Second run on the equal directory: the state must not change. The
-    // upstream script (and therefore this port) still sends unconditional
-    // update mutations with the same values — measured on the old program;
-    // no creates, deletes, membership adds or schema adds may appear.
+    // Second run on the equal directory: nothing is written at all.
     let before = fake.requests().len();
     let state_before = fake.state_json();
     let out2 = run(&fake, &dir, &[]);
     assert_eq!(out2.status.code(), Some(0), "{}", stdout(&out2));
     assert_eq!(fake.state_json(), state_before);
-    let all = fake.requests();
-    let writes: Vec<&str> = all[before..]
+    let writes: Vec<String> = fake.requests()[before..]
         .iter()
         .filter_map(|r| r.body.get("query").and_then(|q| q.as_str()))
         .filter(|q| q.contains("mutation"))
+        .map(str::to_owned)
         .collect();
-    for q in &writes {
-        assert!(
-            q.contains("mutation UpdateUser(") || q.contains("mutation UpdateGroup("),
-            "second run wrote a non-update mutation: {q}"
-        );
-    }
+    assert_eq!(writes, Vec::<String>::new());
 }
 
 #[test]
@@ -487,7 +479,8 @@ fn url_ca_file_and_declared_dir_are_required() {
                 .env("LLDAP_URL", fake.url())
                 .env("LLDAP_CA_FILE", &ca)
                 .env("DECLARED_DIR", &dir)
-                .env("LLDAP_ADMIN_PASSWORD", "fake-password");
+                .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+                .env("DRY_RUN", "0");
             cmd.env_remove(missing);
             if empty {
                 cmd.env(missing, "");

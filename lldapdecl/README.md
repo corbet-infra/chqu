@@ -23,26 +23,29 @@ flow.
    `name`, and `groups` that are not a list of names.
 2. Waits for LLDAP (`GET /health`, up to 30 tries), logs in with
    `LLDAP_ADMIN_USERNAME` / `LLDAP_ADMIN_PASSWORD`, and reads the live avatars
-   of the declared users. The upstream update would null an avatar it is not
-   handed, so each live avatar is sent back with its user's mutation. Before the
+   of the declared users, which the verify wants unchanged. Before the
    first write the whole live directory is read once: an answer that carries
    errors or lacks a field stops the run and nothing is changed.
 3. **Adds**: creates the schema attributes, groups and users the declaration
    names (in the upstream script's order: group schemas, user schemas,
    groups, users; within users and groups in the order of the shell's
    one-file-per-object split: `<id>.json` bytewise, a later duplicate id
-   replacing the earlier), updates the
-   fields and custom attributes of what exists, and adds the declared
-   memberships. An update leaves out `email`, `displayName`, `firstName` and
-   `lastName` where the declaration does not name them (missing or `null`), so
-   the live value stays; a declared `""` is a value and is written. It never
-   deletes a user, a group or a membership.
+   replacing the earlier), updates the declared fields and custom attributes
+   that differ, and adds the missing memberships. What does not differ is not
+   written: a run with nothing to change sends no mutation. An update leaves out
+   `email`, `displayName`, `firstName` and `lastName` where the declaration does
+   not name them (missing or `null`) and never sends an avatar; LLDAP 0.6.3
+   keeps what an update does not name (tried against that server). A declared
+   `""` is a value and is written. It never deletes a user, a group or a
+   membership.
 4. With `PRUNE=true`, deletes custom schema attributes the declaration no
    longer declares and removes attribute values a declared object no longer
    declares, printing one `PRUNE:` line per action. Every name put into a
    mutation is checked against `^[A-Za-z0-9._-]+$` first.
 5. **Verifies** against the live directory and prints `APPLY:` problems (a
    declared object, schema attribute, membership or field missing or different,
+   an avatar or a standard field the declaration does not name that is no longer
+   what it was before the run,
    including a schema attribute the server refused, whether or not anything uses
    it, and a declared `attributeType`, `isList`, `isEditable` or `isVisible` that
    differs from the live one, which LLDAP cannot change; exit 1) and
@@ -67,8 +70,8 @@ attributes (with `PRUNE=true` also what would be removed), then the
 `result: dry run, N change(s) planned, apply-problems=M drift=K mode=...`. It
 exits 3 when there is something to change or drift (in either mode), 1 when a
 run could not carry the declaration out (a flag LLDAP cannot change, a
-membership of a group that is neither live nor declared), else 0. What only the
-server can refuse is not seen.
+membership of a group that is neither live nor declared, a new user without an
+email), else 0. What only the server can refuse is not seen.
 
 ## Environment
 
@@ -79,12 +82,13 @@ server can refuse is not seen.
 | `LLDAP_ADMIN_USERNAME` | `admin` | the admin user |
 | `LLDAP_ADMIN_PASSWORD` | *(required)* | held only in memory; sent only in the login body |
 | `DECLARED_DIR` | *(required)* | where the four JSON files are |
+| `DRY_RUN` | *(required)* | `0` writes, `1` only says what would be written; anything else, or none, exits 2 before any request |
 | `DRIFT_MODE` | `report` | `report` or `fatal` |
 | `PRUNE` | `false` | `true` or `false` |
 
 A required variable that is unset or empty exits 1 before anything else
 happens (the password first, then the URL, the CA file and the directory).
-No default names a deployment. `DRY_RUN` is `0` (default) or `1`. The arguments are `--report FILE` or `--version`, which prints
+No default names a deployment. The arguments are `--report FILE` or `--version`, which prints
 the name and version and needs no variable (any other exits 2); without it nothing is written locally. All payloads go through the
 request body as JSON, never through a command line, so a live directory with
 large avatars has no size limit here.
@@ -168,6 +172,9 @@ except where a pipeline stage dies (below). Known differences, all deliberate:
   than it did.
 
 - The upstream script's own chatter while applying is not printed.
+- The upstream sent its update mutations whatever the state, with every field
+  and the live avatar; only what differs is written now.
+- `DRY_RUN` has to be given, so a variable that is lost writes nothing.
 - `LLDAP_URL`, `LLDAP_CA_FILE` and `DECLARED_DIR` have no default (the shell
   had the deployment's values); the caller passes them.
 - Avatar sources in `users.json` (`avatar_file`, `avatar_url`,
@@ -200,5 +207,5 @@ committed: it runs the real `apply.sh` with the real upstream `bootstrap.sh`
 (lldap v0.6.3, sha256 `ad5a4e86…`) against one fake, and `lldapdecl` against
 a second fake started from the same state, then compares the output from
 `=== verify ===` on, the exit code, the final state dumps and the multiset
-of write mutations. The upstream script's own apply lines are the one
-intentional difference.
+of write mutations. It was run before writes were limited to what differs, so
+the multiset of write mutations is no longer the upstream's.

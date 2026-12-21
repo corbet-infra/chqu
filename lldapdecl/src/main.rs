@@ -6,24 +6,27 @@
 //!
 //!   1. check the declaration (each file an array, no password, plain names);
 //!   2. wait for LLDAP (`/health`, up to 30 tries), log in, read the live
-//!      avatars of declared users so an update cannot null them;
-//!   3. apply additively (creates what is missing, updates what differs,
-//!      never deletes a user, a group or a membership);
+//!      avatars of declared users;
+//!   3. apply additively (creates what is missing, updates what differs and
+//!      nothing else, never deletes a user, a group or a membership; a field
+//!      the declaration does not name is never sent);
 //!   4. with PRUNE=true, delete undeclared custom attributes and remove
 //!      values no longer declared, printing a `PRUNE:` line per action;
-//!   5. verify against the live directory: `APPLY:` problems exit 1,
+//!   5. verify against the live directory (avatars and undeclared fields
+//!      must be as before): `APPLY:` problems exit 1,
 //!      `DRIFT:` lines exit 3 in DRIFT_MODE=fatal (0 in report).
 //!
 //! Environment: LLDAP_URL, LLDAP_CA_FILE, LLDAP_ADMIN_PASSWORD and
 //! DECLARED_DIR are required (no default names a deployment: unset or empty
-//! is exit 1); LLDAP_ADMIN_USERNAME (default admin), DRIFT_MODE
+//! is exit 1); DRY_RUN (0|1) is required too and has no default (exit 2);
+//! LLDAP_ADMIN_USERNAME (default admin), DRIFT_MODE
 //! (report|fatal, default report), PRUNE (true|false, default false).
 //! The test-only LLDAPDECL_HEALTH_TRIES / LLDAPDECL_HEALTH_DELAY_MS
 //! shorten the wait loop; unset means 30 tries every 5 seconds, as the shell.
 //!
 //! Exit codes: 0 ok (drift allowed in report mode), 1 apply problems, a
 //! failed prune/query check or a missing required variable, 2 usage errors
-//! (password or avatar source declared, unsafe name, bad DRIFT_MODE/PRUNE,
+//! (password or avatar source declared, unsafe name, bad DRIFT_MODE/PRUNE/DRY_RUN,
 //! unreadable declaration, unusable attribute list), 3 drift in fatal mode,
 //! 4 protocol failures (LLDAP unreachable, login impossible) where the shell
 //! died inside a curl/jq pipeline.
@@ -162,10 +165,11 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         "false" => false,
         _ => return Err(RunError::Exit(2, "PRUNE must be true or false".into())),
     };
-    let dry_run = match env_or("DRY_RUN", "0").as_str() {
-        "0" => false,
-        "1" => true,
-        _ => return Err(RunError::Exit(2, "DRY_RUN must be 0 or 1".into())),
+    // No default: a run that writes is asked for by name, so a variable lost or misspelt writes nothing.
+    let dry_run = match std::env::var("DRY_RUN").as_deref() {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => return Err(RunError::Exit(2, "DRY_RUN must be given as 0 or 1".into())),
     };
     let cfg = Config {
         url,
@@ -197,13 +201,12 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
         .login(&cfg.username, &cfg.password)
         .map_err(|e| RunError::Exit(PROTOCOL_EXIT, e))?;
 
-    // The live avatars of declared users, read before the apply so the
-    // update can carry each one over as its avatar_file.
+    // The live avatars of declared users, read before the apply: the verify wants each one as it was.
     let avatars_before = read_avatars(&client, &decl)?;
 
     // Everything is read before anything is written: what cannot be read stops the run here. The findings are
     // what the apply is about to create or change (the report names them).
-    let findings = verify::compare(&client, &decl, &avatars_before)?;
+    let findings = verify::compare(&client, &decl, &avatars_before, &Default::default())?;
     if cfg.dry_run {
         return dry_run_of(&client, &cfg, &decl, &findings);
     }
@@ -211,7 +214,7 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
 
     // 3. the additive apply
     println!("=== apply (additive: DO_CLEANUP=false) ===");
-    apply::apply(&client, &decl, &avatars_before)?;
+    apply::apply(&client, &decl, &findings, cfg.prune)?;
 
     // 4. prune (attributes only), before the verify
     if cfg.prune {
@@ -223,7 +226,12 @@ fn run(report_path: Option<PathBuf>) -> Result<u8, RunError> {
     // 5. verify against the live directory
     println!();
     println!("=== verify ===");
-    let outcome = verify::verify(&client, &decl, &avatars_before)?;
+    let outcome = verify::verify(
+        &client,
+        &decl,
+        &avatars_before,
+        findings.undeclared_fields(),
+    )?;
     println!(
         "result: apply-problems={} drift={} mode={}",
         outcome.apply_problems, outcome.drift, cfg.drift_mode
@@ -327,7 +335,7 @@ fn read_avatars(
     let mut out = BTreeMap::new();
     // The shell's `gql ... | jq -c '[.data.users[] | ...]'` died when the answer had no `data.users` list (an answer
     // that carries `errors` and `data: null`): under `pipefail` and `set -e` before the first write, as here. Going on
-    // would let the upstream update null every avatar it was not handed.
+    // would leave the verify nothing to compare the avatars with.
     let Some(users) = v
         .get("data")
         .and_then(|d| d.get("users"))

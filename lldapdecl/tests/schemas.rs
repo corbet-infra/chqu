@@ -40,6 +40,7 @@ fn run(fake: &fake::Fake, tag: &str, document: &Value) -> Output {
         .env("LLDAP_URL", fake.url())
         .env("LLDAP_CA_FILE", dir.join("ca.crt"))
         .env("LLDAP_ADMIN_PASSWORD", "fake-password")
+        .env("DRY_RUN", "0")
         .env("DECLARED_DIR", &dir)
         .env("LLDAPDECL_HEALTH_TRIES", "3")
         .env("LLDAPDECL_HEALTH_DELAY_MS", "10")
