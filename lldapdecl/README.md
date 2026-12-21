@@ -108,15 +108,6 @@ before the apply and what is live but not declared.
 | what `PRUNE=true` removed | `delete` |
 | live and not declared (the `DRIFT:` lines) | `foreign` |
 
-## Before the first run
-
-A declaration that the server carries out in full, that names all four flags of
-each attribute and the four standard fields of each user, ends with exit 0 as
-before. A run that was green with the shell program turns red (exit 1) where the
-server refuses a declared attribute or holds it with other flags, and (exit 3 in
-`fatal` mode) where a declared user has a standard field the declaration leaves
-out. A declaration with a key no schema file declares is refused (exit 2).
-
 With `--report` the exit codes are these, and the file is written with 0 and 3
 only (after 1 or 2 it is as it was):
 
@@ -126,6 +117,15 @@ only (after 1 or 2 it is as it was):
 | 3 | applied, and drift in `DRIFT_MODE=fatal` |
 | 1 | failed: everything that exits 1 or 4 without `--report`, or the report cannot be written |
 | 2 | bad input |
+
+## Before the first run
+
+A declaration that the server carries out in full, that names all four flags of
+each attribute and the four standard fields of each user, ends with exit 0 as
+before. A run that was green with the shell program turns red (exit 1) where the
+server refuses a declared attribute or holds it with other flags, and (exit 3 in
+`fatal` mode) where a declared user has a standard field the declaration leaves
+out. A declaration with a key no schema file declares is refused (exit 2).
 
 ## Differences from the shell program
 
