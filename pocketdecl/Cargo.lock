@@ -138,7 +138,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 [[package]]
 name = "driftreport"
 version = "0.1.0"
-source = "git+https://git.corbet.ch/corbet-infra/chqp.git?rev=20f82f81c9d89a0d0d826732d473101d18006dd9#20f82f81c9d89a0d0d826732d473101d18006dd9"
+source = "git+https://git.corbet.ch/corbet-infra/chql.git?rev=9e8deb5168d56a73bd2c17f78c82de5256066f22#9e8deb5168d56a73bd2c17f78c82de5256066f22"
 dependencies = [
  "humantime",
  "serde",
