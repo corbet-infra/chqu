@@ -2,7 +2,7 @@
   "schema": 1,
   "generator": "ccid render v1",
   "tool_revision": "",
-  "manifest_sha256": "bbc42ed79354f24fea4a1f0f204d8f843d6957abf9226abc8b3e802fc31dbf09",
+  "manifest_sha256": "2ac64f06c877652eae816060a4cf18a0e9b4103ab9bfc1f2e243fe96fdcaa9d8",
   "jobs": {
     "verify": {
       "job": "verify",
@@ -10,6 +10,7 @@
       "checks": [
         "lldapdecl-rust",
         "pocketdecl-rust",
+        "scripts",
         "portable-paths"
       ],
       "workflow": "ci",

@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# fwd-signin <forward host | forge host> <cookie file>
+#
+# Signs the LDAP test user `testuser` in at one forward of the name tree (a name behind the edge's sign-in)
+# without a person, and writes ONLY the edge's session cookie (`_forwards`) for that host to <cookie file>
+# (Netscape format, mode 600), for a test kit's worker to send with curl -b. The worker never holds a Corbet ID credential.
+#
+# How: the edge's own sign-in start (oauth2-proxy) gives the authorize request; a one-time access token for testuser,
+# issued through Pocket ID's admin interface with the admin API key from a sops file, opens a Pocket ID session
+# for that user alone; that session answers the authorize request; the edge's callback sets its cookie. The Pocket ID
+# session is ended at once. Nothing on the edge or in Pocket ID is changed or bypassed: the same flow a person makes,
+# with the login code issued by the admin instead of a passkey.
+#
+# Only testuser, by design: the user name is fixed here, not an argument.
+# Settings: FWD_SIGNIN_DOMAINS (required: the domains a forward may be under, space separated), FWD_SIGNIN_SOPS (required: a sops file with
+# Pocket ID's api_url and api_key), FWD_SIGNIN_FORGE (optional: the forge's host, which has its own sign-in with the same identity provider).
+# Needs: sops, curl, jq. Exit 0: cookie written; 1: a step failed (named on stderr).
+set -euo pipefail
+host=${1:?usage: fwd-signin <forward host> <cookie file>}
+out=${2:?usage: fwd-signin <forward host> <cookie file>}
+forge=${FWD_SIGNIN_FORGE:-}
+allowed=
+for d in ${FWD_SIGNIN_DOMAINS:?fwd-signin: set FWD_SIGNIN_DOMAINS (domains a forward may be under)}; do [[ $host == *".$d" ]] && allowed=1; done
+[[ $host =~ ^[a-z0-9.-]+$ && ( -n $allowed || $host == "$forge" ) ]] || { echo "fwd-signin: $host is no forward host" >&2; exit 1; }
+user=testuser
+secrets=${FWD_SIGNIN_SOPS:?fwd-signin: set FWD_SIGNIN_SOPS (sops file with api_url and api_key)}
+idp=$(sops --decrypt --extract '["api_url"]' "$secrets"); idp=${idp%/}; idp=${idp%/api}
+key=$(sops --decrypt --extract '["api_key"]' "$secrets")
+work=$(mktemp -d /dev/shm/fwd-signin.XXXXXX); trap 'rm -rf "$work"' EXIT
+fail() { echo "fwd-signin: $*" >&2; exit 1; }
+param() { python3 -I -c 'import sys,urllib.parse as u; q=u.parse_qs(u.urlsplit(sys.argv[1]).query); print(q.get(sys.argv[2],[""])[0])' "$1" "$2"; }
+
+# 1. the edge starts a sign-in: its CSRF cookie in the edge jar, the authorize request in its redirect
+# (the forge itself: its own sign-in with Corbet ID, the same flow)
+if [ "$host" = "$forge" ]; then start="https://$host/user/oauth2/CorbetID"; else start="https://$host/oauth2/start?rd=https://$host/"; fi
+auth=$(curl -sS -c "$work/edge" -b "$work/edge" -o /dev/null -w '%{redirect_url}' "$start")
+[[ $auth == "$idp/authorize?"* ]] || fail "the edge did not send the sign-in to $idp (got: ${auth:-nothing})"
+
+# 2. a one-time access token for testuser, by the admin interface (valid two minutes, used once below)
+id=$(curl -sS -H "X-API-KEY: $key" "$idp/api/users?search=$user" | jq -r --arg u "$user" '.data[] | select(.username == $u) | .id')
+[ -n "$id" ] || fail "no Pocket ID user $user"
+until=$(date -u -d '+2 minutes' +%FT%TZ)
+token=$(jq -nc --arg t "$until" '{ttl: "2m", expiresAt: $t}' | curl -sS -X POST -H "X-API-KEY: $key" -H 'Content-Type: application/json' \
+  --data-binary @- "$idp/api/users/$id/one-time-access-token" | jq -r '.token // empty')
+unset key
+[ -n "$token" ] || fail "Pocket ID issued no one-time access token for $user"
+
+# 3. the token opens a Pocket ID session for testuser (its cookie in a second jar, never written out)
+code=$(curl -sS -c "$work/idp" -b "$work/idp" -o "$work/ota.json" -w '%{http_code}' -X POST "$idp/api/one-time-access-token/$token")
+[ "$code" = 200 ] || fail "the one-time access token was refused ($code: $(head -c 200 "$work/ota.json"))"
+
+# 4. that session answers the edge's authorize request (Pocket ID 2.x): GET /authorize; when it asks for an interaction, only the step `consent`
+#    (the first sign-in of testuser at this client) is completed, with the scopes requested; any other step (authenticate, reauthenticate, select
+#    an account) fails the run, because it would mean the session is not what this helper made
+redirect=$(param "$auth" redirect_uri)
+loc=$(curl -sS -c "$work/idp" -b "$work/idp" -o /dev/null -w '%{redirect_url}' "$auth")
+grant=
+for _ in 1 2 3 4; do
+  case $loc in
+    "$redirect"\?*) grant=$(param "$loc" code); state_back=$(param "$loc" state); break ;;
+    */interaction\?interaction=* | /interaction\?interaction=*)
+      iid=$(param "$loc" interaction)
+      step=$(curl -sS -b "$work/idp" "$idp/api/oidc/interactions/$iid" | jq -r '.currentStep // .requiredSteps[0] // empty')
+      [ "$step" = consent ] || fail "Pocket ID asks for the step '${step:-none}', not consent: refused"
+      scopes=$(jq -nc --arg s "$(param "$auth" scope)" '$s | split(" ")')
+      done_=$(jq -nc --argjson sc "$scopes" '{step: "consent", scopes: $sc}' | curl -sS -c "$work/idp" -b "$work/idp" -H 'Content-Type: application/json' \
+        -H "Origin: $idp" --data-binary @- "$idp/api/oidc/interactions/$iid/complete")
+      loc=$(jq -r '.redirectUrl // empty' <<<"$done_")
+      [ -n "$loc" ] || fail "Pocket ID did not complete the consent ($(head -c 200 <<<"$done_"))"
+      case $loc in /*) loc=$idp$loc ;; esac
+      case $loc in "$redirect"\?*) ;; *) loc=$(curl -sS -c "$work/idp" -b "$work/idp" -o /dev/null -w '%{redirect_url}' "$loc") ;; esac ;;
+    *) fail "Pocket ID answered the authorize request with ${loc:-nothing}" ;;
+  esac
+done
+[ -n "$grant" ] || fail "Pocket ID gave no authorization code"
+[ "$state_back" = "$(param "$auth" state)" ] || fail "the state came back changed"
+curl -sS -c "$work/idp" -b "$work/idp" -o /dev/null -X POST -H "Origin: $idp" "$idp/api/webauthn/logout" || true
+
+# 5. the edge's callback: its session cookie
+state=$(param "$auth" state)
+code=$(curl -sS -c "$work/edge" -b "$work/edge" -o /dev/null -D "$work/callback.h" -w '%{http_code}' -G --data-urlencode "code=$grant" --data-urlencode "state=$state" "$redirect")
+[ "$code" = 302 ] || [ "$code" = 303 ] || fail "the callback answered $code"
+# the session cookie: every cookie the callback set except the CSRF one (the edge names it `_forwards`; the proxy's default is `_oauth2_proxy`,
+# a large session is split into `<name>_0`, `<name>_1`)
+awk -F'\t' 'NF >= 7 && $6 !~ /_csrf$/ && $6 != "redirect_to"' "$work/edge" > "$work/session"
+[ -s "$work/session" ] || fail "the edge set no session cookie (callback: $(grep -i '^location:' "$work/callback.h" | tr -d '\r' | cut -c1-200))"
+umask 077
+{ echo '# Netscape HTTP Cookie File'; cat "$work/session"; } > "$out"
+echo "fwd-signin: $user signed in at $host; cookie in $out"

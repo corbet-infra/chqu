@@ -9,6 +9,10 @@ render_schema = 3
 
 # --- lldapdecl ---------------------------------------------------------------------------------
 # What `cargo fmt`, `cargo clippy` and `cargo test` ran, for the lldapdecl crate (a binary: the tests run against a fake LLDAP).
+[checks.scripts]
+kind = "commands"
+commands = [["bash", "fwd-signin/fwd-signin.test.sh"]]
+
 [checks.lldapdecl-rust]
 kind = "commands"
 commands = [
@@ -32,7 +36,7 @@ cache_tools = [["rustc", "-vV"], ["cargo", "--version"]]
 [jobs.verify]
 scheduler = "forgejo"
 runs_on = "linux"
-checks = ["lldapdecl-rust", "pocketdecl-rust"]
+checks = ["lldapdecl-rust", "pocketdecl-rust", "scripts"]
 workflow = "ci"
 command = ["ccid:run-declared-checks"]
 
