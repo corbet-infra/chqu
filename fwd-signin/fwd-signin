@@ -8,7 +8,7 @@
 # How: the edge's own sign-in start (oauth2-proxy) gives the authorize request; a one-time access token for testuser,
 # issued through Pocket ID's admin interface with the admin API key from a sops file, opens a Pocket ID session
 # for that user alone; that session answers the authorize request; the edge's callback sets its cookie. The Pocket ID
-# session is ended at once. Nothing on the edge or in Pocket ID is changed or bypassed: the same flow a person makes,
+# session is ended with the run. Nothing on the edge or in Pocket ID is changed or bypassed: the same flow a person makes,
 # with the login code issued by the admin instead of a passkey.
 #
 # Only testuser, by design: the user name is fixed here, not an argument.
@@ -26,7 +26,13 @@ user=testuser
 secrets=${FWD_SIGNIN_SOPS:?fwd-signin: set FWD_SIGNIN_SOPS (sops file with api_url and api_key)}
 idp=$(sops --decrypt --extract '["api_url"]' "$secrets"); idp=${idp%/}; idp=${idp%/api}
 key=$(sops --decrypt --extract '["api_key"]' "$secrets")
-work=$(mktemp -d /dev/shm/fwd-signin.XXXXXX); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d /dev/shm/fwd-signin.XXXXXX); # The Pocket ID session ends with this script, on every way out, and not earlier: since 3.5 a sign-out makes the codes of that session void,
+# so the edge could no longer redeem the one it was just given ("the authorization code has already been used").
+finish() {
+  [ ! -s "$work/idp" ] || curl -sS -m 20 -b "$work/idp" -o /dev/null -X POST -H "Origin: $idp" "$idp/api/webauthn/logout" || true
+  rm -rf "$work"
+}
+trap finish EXIT
 fail() { echo "fwd-signin: $*" >&2; exit 1; }
 param() { python3 -I -c 'import sys,urllib.parse as u; q=u.parse_qs(u.urlsplit(sys.argv[1]).query); print(q.get(sys.argv[2],[""])[0])' "$1" "$2"; }
 
@@ -36,20 +42,21 @@ if [ "$host" = "$forge" ]; then start="https://$host/user/oauth2/CorbetID"; else
 auth=$(curl -sS -c "$work/edge" -b "$work/edge" -o /dev/null -w '%{redirect_url}' "$start")
 [[ $auth == "$idp/authorize?"* ]] || fail "the edge did not send the sign-in to $idp (got: ${auth:-nothing})"
 
-# 2. a one-time access token for testuser, by the admin interface (valid two minutes, used once below)
-id=$(curl -sS -H "X-API-KEY: $key" "$idp/api/users?search=$user" | jq -r --arg u "$user" '.data[] | select(.username == $u) | .id')
+# 2. a login code for testuser, by the admin interface (valid two minutes, used once below). Pocket ID 3.5 moved what an administrator
+#    asks under /api/admin and takes the code in the body of the request, not in its path; the older paths answer "API endpoint not found".
+id=$(curl -sS -H "X-API-KEY: $key" "$idp/api/admin/users?search=$user" | jq -r --arg u "$user" '.data[] | select(.username == $u) | .id')
 [ -n "$id" ] || fail "no Pocket ID user $user"
-until=$(date -u -d '+2 minutes' +%FT%TZ)
-token=$(jq -nc --arg t "$until" '{ttl: "2m", expiresAt: $t}' | curl -sS -X POST -H "X-API-KEY: $key" -H 'Content-Type: application/json' \
-  --data-binary @- "$idp/api/users/$id/one-time-access-token" | jq -r '.token // empty')
+token=$(printf '{"ttl":"2m"}' | curl -sS -X POST -H "X-API-KEY: $key" -H 'Content-Type: application/json' \
+  --data-binary @- "$idp/api/admin/users/$id/one-time-access-token" | jq -r '.token // empty')
 unset key
 [ -n "$token" ] || fail "Pocket ID issued no one-time access token for $user"
 
 # 3. the token opens a Pocket ID session for testuser (its cookie in a second jar, never written out)
-code=$(curl -sS -c "$work/idp" -b "$work/idp" -o "$work/ota.json" -w '%{http_code}' -X POST "$idp/api/one-time-access-token/$token")
+code=$(jq -nc --arg t "$token" '{token: $t}' | curl -sS -c "$work/idp" -b "$work/idp" -o "$work/ota.json" -w '%{http_code}' -X POST \
+  -H 'Content-Type: application/json' -H "Origin: $idp" --data-binary @- "$idp/api/one-time-access-token")
 [ "$code" = 200 ] || fail "the one-time access token was refused ($code: $(head -c 200 "$work/ota.json"))"
 
-# 4. that session answers the edge's authorize request (Pocket ID 2.x): GET /authorize; when it asks for an interaction, only the step `consent`
+# 4. that session answers the edge's authorize request (Pocket ID 2.x and later): GET /authorize; when it asks for an interaction, only the step `consent`
 #    (the first sign-in of testuser at this client) is completed, with the scopes requested; any other step (authenticate, reauthenticate, select
 #    an account) fails the run, because it would mean the session is not what this helper made
 redirect=$(param "$auth" redirect_uri)
@@ -74,7 +81,6 @@ for _ in 1 2 3 4; do
 done
 [ -n "$grant" ] || fail "Pocket ID gave no authorization code"
 [ "$state_back" = "$(param "$auth" state)" ] || fail "the state came back changed"
-curl -sS -c "$work/idp" -b "$work/idp" -o /dev/null -X POST -H "Origin: $idp" "$idp/api/webauthn/logout" || true
 
 # 5. the edge's callback: its session cookie
 state=$(param "$auth" state)
@@ -84,6 +90,11 @@ code=$(curl -sS -c "$work/edge" -b "$work/edge" -o /dev/null -D "$work/callback.
 # a large session is split into `<name>_0`, `<name>_1`)
 awk -F'\t' 'NF >= 7 && $6 !~ /_csrf$/ && $6 != "redirect_to"' "$work/edge" > "$work/session"
 [ -s "$work/session" ] || fail "the edge set no session cookie (callback: $(grep -i '^location:' "$work/callback.h" | tr -d '\r' | cut -c1-200))"
+# The forge sets a session cookie for a visitor too: only a page that asks for a signed-in user tells the two apart.
+if [ "$host" = "$forge" ]; then
+  code=$(curl -sS -b "$work/edge" -o /dev/null -w '%{http_code}' "https://$host/user/settings")
+  [ "$code" = 200 ] || fail "the forge did not sign $user in (/user/settings: $code)"
+fi
 umask 077
 { echo '# Netscape HTTP Cookie File'; cat "$work/session"; } > "$out"
 echo "fwd-signin: $user signed in at $host; cookie in $out"
